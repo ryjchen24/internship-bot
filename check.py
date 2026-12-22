@@ -19,7 +19,7 @@ from dotenv import load_dotenv
 
 import sources
 import state
-from bot import find_matches, format_message
+from bot import find_matches, format_message, select_new
 
 logging.basicConfig(
     level=logging.INFO,
@@ -80,17 +80,28 @@ def main() -> int:
     first_run = not state.state_exists()
     seen = state.load_seen()
     matches = find_matches(listings)
-    new = [m for m in matches if m["normalized_url"] not in seen]
+
+    if not first_run and not state.can_select(seen):
+        log.error("State upgrade needs both trackers; one is down. Retrying next check")
+        return 1
 
     sent = 0
     if first_run:
-        seen.update(l["normalized_url"] for l in listings)
+        seen.update(state.baseline(listings))
         log.info("First run: pre-seeded %d URLs as baseline, no alerts sent", len(seen))
     else:
-        for listing in new:
+        rollout = state.prepare(seen, listings)
+        recorded = {l["normalized_url"] for l in rollout["recorded"]}
+        backlog = [m for m in matches if m["normalized_url"] in recorded]
+        if rollout["boards"] and backlog:
+            post_message(token, channel_id,
+                         f"➕ Now checking {len(sources.load_boards())} career boards directly. "
+                         f"{len(backlog)} matching internships were already open on the new ones; "
+                         "they're in your dashboard's Browse tab instead of pinging one by one.")
+        for listing in select_new(matches, seen):
             try:
                 post_message(token, channel_id, format_message(listing, mention))
-                seen.add(listing["normalized_url"])
+                seen.update(listing["seen_keys"])
                 sent += 1
                 log.info("Alerted: %s — %s", listing["company"], listing["title"])
                 time.sleep(1)  # stay well under Discord rate limits
@@ -117,6 +128,10 @@ def main() -> int:
             f"🔎 Sources: Simplify {s.get('SimplifyJobs', 0)} • vansh {s.get('vanshb03', 0)} • "
             f"{s.get('direct_boards', 0)} career boards ({s.get('direct_listings', 0)} intern posts)"
         )
+        failed = s.get("failed_boards") or []
+        if failed:
+            names = ", ".join(failed[:5]) + ("…" if len(failed) > 5 else "")
+            lines.append(f"⚠️ {len(failed)} career board(s) not responding: {names}")
         lines.append(f"⏭️ Next check: <t:{next_check}:t> (<t:{next_check}:R>)")
         lines.append(sep)
         text = "\n".join(lines)

@@ -1,0 +1,83 @@
+"""SQLite-backed job queue and remembered answers."""
+
+import hashlib
+import json
+import re
+import sqlite3
+import time
+
+import sources
+
+from . import config
+
+# opened -> queued -> filling -> login | needs_you | ready | error -> submitted | skipped
+ACTIVE = ("opened", "queued", "filling", "login", "needs_you", "ready", "error")
+
+
+def connect() -> sqlite3.Connection:
+    db = sqlite3.connect(config.DB_FILE, isolation_level=None)
+    db.row_factory = sqlite3.Row
+    db.executescript("""
+        CREATE TABLE IF NOT EXISTS jobs(
+            id TEXT PRIMARY KEY, url TEXT, company TEXT, title TEXT, status TEXT,
+            message TEXT DEFAULT '', added REAL, updated REAL, data TEXT DEFAULT '{}');
+        CREATE TABLE IF NOT EXISTS answers(
+            question TEXT PRIMARY KEY, label TEXT, answer TEXT, updated REAL);
+    """)
+    config.DB_FILE.chmod(0o600)
+    return db
+
+
+def job_id(url: str) -> str:
+    return hashlib.sha1(sources.normalize_url(url).encode()).hexdigest()[:12]
+
+
+def question_key(label: str) -> str:
+    return re.sub(r"[^a-z0-9]+", " ", label.lower()).strip()[:300]
+
+
+class Store:
+    def __init__(self):
+        self.db = connect()
+
+    def add(self, url: str, company: str, title: str, **data) -> dict:
+        jid, now = job_id(url), time.time()
+        existing = self.get(jid)
+        if existing:
+            if existing["status"] == "skipped":  # clicked again: they want it back
+                self.set(jid, status="opened", message="")
+            return self.get(jid)
+        self.db.execute("INSERT INTO jobs(id,url,company,title,status,added,updated,data) VALUES(?,?,?,?,?,?,?,?)",
+                        (jid, url, company, title, "opened", now, now, json.dumps(data)))
+        return self.get(jid)
+
+    def get(self, jid: str) -> dict | None:
+        row = self.db.execute("SELECT * FROM jobs WHERE id=?", (jid,)).fetchone()
+        return self._row(row) if row else None
+
+    @staticmethod
+    def _row(row) -> dict:
+        d = dict(row)
+        return json.loads(d.pop("data")) | d
+
+    def list(self) -> list[dict]:
+        return [self._row(r) for r in self.db.execute("SELECT * FROM jobs ORDER BY added DESC")]
+
+    def set(self, jid: str, **changes) -> None:
+        cols = {k: changes.pop(k) for k in ("status", "message", "company", "title") if k in changes}
+        if changes:
+            row = self.db.execute("SELECT data FROM jobs WHERE id=?", (jid,)).fetchone()
+            cols["data"] = json.dumps(json.loads(row["data"]) | changes)
+        cols["updated"] = time.time()
+        self.db.execute(f"UPDATE jobs SET {','.join(k + '=?' for k in cols)} WHERE id=?", (*cols.values(), jid))
+
+    def remember(self, label: str, answer: str) -> None:
+        self.db.execute("INSERT OR REPLACE INTO answers VALUES(?,?,?,?)",
+                        (question_key(label), label, answer, time.time()))
+
+    def forget(self, question: str) -> None:
+        self.db.execute("DELETE FROM answers WHERE question=?", (question,))
+
+    def answers(self) -> dict[str, dict]:
+        return {r["question"]: dict(r) for r in
+                self.db.execute("SELECT * FROM answers ORDER BY updated DESC")}

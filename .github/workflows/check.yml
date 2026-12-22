@@ -40,6 +40,8 @@ jobs:
           DISCORD_BOT_TOKEN: ${{ secrets.DISCORD_BOT_TOKEN }}
           DISCORD_CHANNEL_ID: ${{ secrets.DISCORD_CHANNEL_ID }}
           DISCORD_MENTION: "<@1413636786478911548>"
+          # Where the "Review & autofill" link points (see autofill/README.md).
+          AUTOFILL_URL: ${{ secrets.AUTOFILL_URL || 'http://localhost:8765' }}
           HEARTBEAT: ${{ vars.HEARTBEAT || 'true' }}
         run: |
           git config user.name "github-actions[bot]"

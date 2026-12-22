@@ -1,0 +1,103 @@
+"""A fake careers site: one Greenhouse/Ashby-style form and a Workday-style
+wizard. Records every submission so tests can prove nothing was sent."""
+
+from aiohttp import web
+
+COMBO_JS = """
+<style>.opt{display:block}</style><script>
+function combo(id, options, async_) {
+  const i = document.getElementById(id), c = i.closest('.select__control');
+  const list = document.createElement('div'); list.setAttribute('role','listbox'); list.id = id+'-list'; list.hidden = true;
+  c.after(list); i.setAttribute('aria-controls', list.id);
+  const draw = q => { list.innerHTML=''; list.hidden=false;
+    for (const o of options) if ((!async_ && !q) || (q && o.toLowerCase().includes(q.toLowerCase()))) {
+      const d=document.createElement('div'); d.setAttribute('role','option'); d.className='opt'; d.textContent=o;
+      d.onclick=()=>{ c.querySelectorAll('.select__single-value').forEach(x=>x.remove());
+        const v=document.createElement('div'); v.className='select__single-value'; v.textContent=o; c.prepend(v); i.value=''; list.hidden=true;
+        i.dispatchEvent(new CustomEvent('picked',{detail:o})); };
+      list.append(d); } };
+  i.onclick=()=>draw(''); i.oninput=()=>setTimeout(()=>draw(i.value), async_?250:0);
+  i.onkeydown=e=>{ if(e.key==='Escape') list.hidden=true; };
+}
+</script>"""
+
+
+def combo_html(cid, label):
+    return (f'<div class="field-wrapper"><label id="{cid}-label" for="{cid}">{label}</label>'
+            f'<div class="select__control"><input id="{cid}" role="combobox" type="text" aria-labelledby="{cid}-label" '
+            f'aria-required="{"true" if "*" in label else "false"}"></div></div>')
+
+
+FORM = """<!doctype html><title>Job Application for SWE Intern</title><body>""" + COMBO_JS + """
+<form id=f method=post action=/submit>
+<div class=field-wrapper><label for=first_name>First Name*</label><input id=first_name required></div>
+<div class=field-wrapper><label for=last_name>Last Name*</label><input id=last_name required></div>
+<div class=field-wrapper><label for=email>Email*</label><input id=email required></div>
+<div class=field-wrapper><label for=phone>Phone</label><input id=phone type=tel></div>
+<div class=field-wrapper><label id=rl>Resume/CV*</label><input type=file id=resume aria-labelledby=rl></div>
+<div class=field-wrapper><label id=cl>Cover Letter</label><input type=file id=cover_letter aria-labelledby=cl>
+  <button type=button onclick="this.insertAdjacentHTML('afterend','<textarea id=cover_letter_text></textarea>')">Enter manually</button></div>
+""" + combo_html("school", "School*") + combo_html("auth", "Are you legally authorized to work in the United States?*") \
+    + combo_html("spons", "Will you now or in the future require sponsorship?*") + combo_html("gender", "Gender") \
+    + combo_html("status", "If you are a foreign national, will you require sponsorship?") + combo_html("certify", "I certify that everything above is true*") + combo_html("felony", "Have you been convicted of a felony?*") + """
+<div class=field-wrapper><label for=ssn>Social Security Number</label><input id=ssn></div>
+<div class=field-wrapper><label for=grad>Graduation year*</label><input id=grad type=number required></div>
+<div class=field-wrapper><label for=why>Why do you want to work here?*</label><textarea id=why required maxlength=400></textarea></div>
+<fieldset><legend>Which offices would you consider?*</legend>
+  <label><input type=checkbox name="office[]" value=1>New York</label><label><input type=checkbox name="office[]" value=2>Seattle</label>
+  <label><input type=checkbox name="office[]" value=3>London</label></fieldset>
+<fieldset><legend>Current year*</legend><label><input type=radio name=yr value=a>Freshman</label><label><input type=radio name=yr value=b>Junior</label></fieldset>
+<div class="_fieldEntry_x"><label class="ashby-application-form-question-title _required_">Can you work on-site five days a week?</label>
+  <div class="_yesno_1"><button type=button onclick=yn(this)>Yes</button><button type=button onclick=yn(this)>No</button><input type=checkbox name=onsite hidden></div></div>
+<label><input type=checkbox id=sms name=sms>I agree to receive text messages about future jobs</label>
+<input type=text style="display:none" name=trap>
+<button type=submit>Submit application</button></form>
+<script>function yn(b){b.parentElement.querySelectorAll('button').forEach(x=>x.classList.toggle('_active_',x===b))}
+combo('school',['University of Testing','Testing State University','Other College'],true);
+combo('auth',['Yes','No']); combo('spons',['Yes','No']); combo('gender',['Male','Female',"I don't wish to answer"]);
+combo('status',['Yes','No - I hold a visa status that never needs sponsorship','N/A - I am a US citizen']); combo('certify',['I certify','I do not certify']); combo('felony',['Yes','No']);
+document.getElementById('auth').addEventListener('picked',()=>{ if(document.getElementById('late'))return;
+  document.getElementById('f').insertAdjacentHTML('afterbegin','<div class=field-wrapper><label for=late>Preferred name</label><input id=late></div>')});
+</script>"""
+
+WORKDAY = """<!doctype html><title>Workday</title><body><div id=app></div><script>
+const app=document.getElementById('app'); let step=0;
+const bar=n=>`<div data-automation-id=progressBarActiveStep><span>current step ${n} of 4</span><span>${['','My Information','Application Questions','Voluntary Disclosures','Review'][n]}</span></div>`;
+const next=t=>`<button type=button data-automation-id=pageFooterNextButton onclick=go()>${t}</button>`;
+const lb=(id,l,o)=>`<div data-automation-id="formField-${id}"><label data-automation-id=formLabel>${l}<abbr title=required>*</abbr></label>
+  <button type=button id=${id} aria-haspopup=listbox aria-label="${l} Select One Required" onclick="pop('${id}',${JSON.stringify(o).replace(/"/g,"'")})">Select One</button></div>`;
+function pop(id,o){document.querySelectorAll('[role=listbox]').forEach(x=>x.remove());const d=document.createElement('ul');d.setAttribute('role','listbox');
+  o.forEach(t=>{const li=document.createElement('li');li.setAttribute('role','option');li.textContent=t;li.onclick=()=>{document.getElementById(id).textContent=t;d.remove()};d.append(li)});document.body.append(d);
+  document.addEventListener('keydown',e=>{if(e.key==='Escape')d.remove()},{once:true})}
+const S=[
+()=>`<a data-automation-id=autofillWithResume role=button onclick=go() href=#>Autofill with Resume</a><a data-automation-id=applyManually role=button href=#>Apply Manually</a>`,
+()=>`<div data-automation-id=formField-email><label>Email</label><input data-automation-id=email type=text></div><input type=password><button data-automation-id=signInSubmitButton type=button onclick=go()>Sign In</button>`,
+()=>bar(1)+`<div data-automation-id=formField-fn><label for=fn>First Name<abbr title=required>*</abbr></label><input id=fn></div>`+lb('src','How Did You Hear About Us?',['Job Board','Employee Referral'])+next('Save and Continue'),
+()=>bar(2)+lb('auth','Are you legally authorized to work in the United States?',['Yes','No'])+next('Save and Continue'),
+()=>bar(3)+`<div data-automation-id=formField-terms><label><input type=checkbox id=terms required> I have read and agree to the terms and conditions</label></div>`+next('Save and Continue'),
+()=>bar(4)+`<p>Check your answers</p><button type=button data-automation-id=pageFooterNextButton onclick="fetch('/submit',{method:'POST'})">Submit</button>`];
+function go(){ if(step===2&&!document.getElementById('fn').value){app.insertAdjacentHTML('beforeend','<div data-automation-id=errorBanner>First Name is required</div>');return}
+  step++; app.innerHTML=S[step]();} app.innerHTML=S[0]();</script>"""
+
+
+def make_app():
+    app = web.Application()
+    app["submissions"] = []
+
+    async def submit(request):
+        app["submissions"].append(await request.text())
+        return web.Response(text="Submitted")
+
+    def html(body):
+        async def handler(_):
+            return web.Response(text=body, content_type="text/html")
+        return handler
+
+    app.router.add_get("/form", html(FORM))
+    app.router.add_get("/form2", html(FORM))
+    app.router.add_get("/noai", html(FORM.replace("<form", "<p>Please do not use AI assistants to write your answers.</p><form", 1)))
+    app.router.add_get("/landing", html('<title>Job</title><p>Great job</p><a href="/form">Apply Now</a><button onclick="fetch(\'/submit\',{method:\'POST\'})">Easy Apply</button>'))
+    app.router.add_get("/closed", html("<title>Job</title><p>This position has been filled.</p>"))
+    app.router.add_get("/wd", html(WORKDAY))
+    app.router.add_post("/submit", submit)
+    return app

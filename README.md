@@ -3,19 +3,27 @@
 Watches two community-maintained internship trackers and posts to a Discord
 channel whenever a new **CS/software**, **undergrad-eligible** internship
 appears — any company. Listings from the ~150 watchlist companies in
-`filters.py` are starred (⭐) and ping you with an @mention; everything else
-posts without a ping.
+`filters.py`, and US software roles at the ~600 companies in
+`direct_boards.json`, are starred (⭐) and ping you with an @mention; everything
+else posts without a ping.
+
+Each alert also has a **Review & autofill** link to a private dashboard on your
+Mac that fills in the application for you to check and submit. See
+[autofill/README.md](autofill/README.md).
 
 **Sources**
-- [SimplifyJobs/Summer2026-Internships](https://github.com/SimplifyJobs/Summer2026-Internships) (rich schema: category + degrees fields)
+- [SimplifyJobs/Summer2027-Internships](https://github.com/SimplifyJobs/Summer2027-Internships) (rich schema: category + degrees fields)
 - [vanshb03/Summer2027-Internships](https://github.com/vanshb03/Summer2027-Internships) (leaner schema: CS relevance and degree level inferred from the title)
-- **Direct career boards** — `direct_boards.json` maps ~76 watchlist companies
-  to their public Greenhouse/Lever/Ashby APIs, polled every check, so postings
+- **Direct career boards** — `direct_boards.json` lists 628 public
+  Greenhouse/Lever/Ashby boards, polled every check, so postings
   are caught straight from the company site without waiting for the community
   trackers. Companies on custom/Workday career sites remain tracker-covered.
 
-Listings appearing in both trackers are de-duplicated by normalized URL
-(query params/UTM stripped), and the alert shows which source(s) it came from.
+The same job from several sources is alerted once, matched by its job ID (or by
+its link without tracking parameters), and the alert shows where it was found.
+
+To add a board, append `{"company", "ats", "slug"}` to `direct_boards.json`. Its
+open roles are recorded quietly, so only new postings alert.
 
 ## Setup
 
@@ -109,3 +117,5 @@ they'd double-post.
 | `direct_boards.json` | Verified company → Greenhouse/Lever/Ashby board mapping |
 | `filters.py` | Target-company / CS-relevance / undergrad-eligibility logic |
 | `state.py` | Load/save `seen_urls.json` (already-alerted URLs) |
+| `test_bot.py` | Offline tests: `python -m unittest test_bot` |
+| `autofill/` | Local dashboard that fills in applications for review |

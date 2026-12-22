@@ -1,0 +1,7 @@
+# Only for the local autofill dashboard; the GitHub Actions bot doesn't need these.
+requests>=2.31
+python-dotenv>=1.0
+aiohttp>=3.10
+playwright>=1.50
+pypdf>=5.0
+fpdf2>=2.8
