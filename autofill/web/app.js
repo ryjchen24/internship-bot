@@ -6,6 +6,7 @@ let jobs = [], missing = [], down = false;
 let feed = { v: '', roles: [], synced: 0 }, open = { roles: [], at: 0, when: 0 };
 let source = 'discord', words = '', starred = false, limit = 120;
 let drawn = '', listed = '';
+let linked = null;  // the job a Discord link opened, not saved until you say so
 const dirty = new Set(), previews = new Map();
 let seen = +(localStorage.seen || 0);  // newest alert you had seen when you last left
 
@@ -46,8 +47,9 @@ const ago = t => {
   return s < 90 ? 'just now' : s < 3600 ? `${Math.round(s / 60)} min ago` : s < 86400 ? `${Math.round(s / 3600)} h ago` : `${Math.round(s / 86400)} days ago`.replace(/^1 days/, '1 day');
 };
 const clock = t => new Date(t * 1000).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+const daysOld = t => Math.round((new Date().setHours(0, 0, 0, 0) - new Date(t * 1000).setHours(0, 0, 0, 0)) / 864e5);
 function day(t) {
-  const d = new Date(t * 1000), days = Math.round((new Date().setHours(0, 0, 0, 0) - new Date(d).setHours(0, 0, 0, 0)) / 864e5);
+  const d = new Date(t * 1000), days = daysOld(t);
   return days === 0 ? 'Today' : days === 1 ? 'Yesterday' : d.toLocaleDateString([], { weekday: 'long', month: 'short', day: 'numeric' });
 }
 const LABEL = { opened: 'To decide', queued: 'Waiting', filling: 'Filling in', login: 'Sign in', needs_you: 'Needs you', ready: 'Ready', error: 'Problem', submitted: 'Applied' };
@@ -77,7 +79,18 @@ function row(o, id, extra) {
 
 // ------------------------------------------------------------------ alerts
 const keyOf = r => r.at ? `${r.id}.${r.at}` : r.id;
-const pool = () => source === 'discord' ? feed.roles : open.roles;
+// The lists stop after this many days. Older alerts stay in alerts.jsonl, and
+// anything in Queue or Applied stays there however old it is.
+const MAX_DAYS = 2;
+const recent = list => list.filter(r => daysOld(r.at || r.posted) <= MAX_DAYS);
+const pool = () => recent(source === 'discord' ? feed.roles : open.roles);
+// Any website can make one of these links, so trust the alert over the link.
+const linkedRole = () => linked && picked === linked.id ? feed.roles.find(r => r.id === linked.id) || linked : null;
+function readLink(hash) {
+  const [, id, about] = hash.match(/^#new\/(\w+)\?(.*)$/) || [], q = new URLSearchParams(about), url = q.get('u') || '';
+  if (!id || !/^https?:\/\//i.test(url) || !URL.canParse(url)) return null;
+  return { id, url, company: q.get('c') || new URL(url).host, title: q.get('t') || 'Internship', locations: [] };
+}
 function hits() {
   const ws = words.toLowerCase().split(/\s+/).filter(Boolean);
   return pool().filter(r => (!starred || r.star || source === 'all') &&
@@ -110,7 +123,7 @@ function firstAlert() {
 function listAlerts(force) {
   const box = $('.list');
   if (!box) return;
-  const stamp = [source, starred, words, limit, picked, feed.v, open.when, jobs.map(j => j.id + j.status)].join();
+  const stamp = [new Date().toDateString(), source, starred, words, limit, picked, feed.v, open.when, jobs.map(j => j.id + j.status)].join();
   if (!force && stamp === listed) return;
   listed = stamp;
   const top = box.scrollTop, found = hits(), out = [];
@@ -128,7 +141,9 @@ function listAlerts(force) {
     out.push(row(r, keyOf(r), source === 'discord' ? { time: clock(r.at), isNew: seen && r.at > seen } : { time: r.posted ? ago(r.posted) : '' }));
   }
   if (source === 'all' && found.length) out.unshift(h('h2', {}, 'Newest first', h('span', {}, found.length)));
-  if (!found.length) out.push(h('p', { className: 'empty' }, words ? 'Nothing matches that.' : source === 'all' ? 'Checking every career board. The first time takes about a minute.' : 'Loading alerts\u2026'));
+  const loaded = (source === 'discord' ? feed.roles : open.roles).length;
+  if (found.length && found.length <= limit) out.push(h('p', { className: 'empty' }, 'That\u2019s everything from the last 2 days.'));
+  if (!found.length) out.push(h('p', { className: 'empty' }, words ? 'Nothing from the last 2 days matches that.' : loaded ? 'Nothing new in the last 2 days.' : source === 'all' ? 'Checking every career board. The first time takes about a minute.' : 'Loading alerts\u2026'));
   box.replaceChildren(...out);
   box.scrollTop = top;
 }
@@ -142,7 +157,7 @@ async function loadFeed() {
   const first = !feed.roles.length;
   if (d.roles) feed = d; else feed.synced = d.synced;
   if (first && !seen && feed.roles.length) { seen = feed.roles[0].at; localStorage.seen = seen; }
-  const fresh = feed.roles.filter(r => r.at > seen).length;
+  const fresh = recent(feed.roles).filter(r => r.at > seen).length;
   $('#n-alerts').textContent = fresh || ''; $('#n-alerts').className = 'hot';
   $('#sync').textContent = feed.synced ? `Updated ${ago(feed.synced)}` : '';
   if (tab === 'alerts') { if (first) firstAlert(); listAlerts(); if (first) detail(); }
@@ -171,7 +186,7 @@ function listQueue() {
     const mine = jobs.filter(j => st.includes(j.status));
     return mine.length ? [h('h2', {}, name, h('span', {}, mine.length)), ...mine.map(j => row(j, j.id, { sub: j.message, tag: false }))] : [];
   });
-  box.replaceChildren(...(out.length ? out : [h('p', { className: 'empty' }, 'Your queue is empty. Press Fill it in on an alert, or open one from Discord.')]));
+  box.replaceChildren(...(out.length ? out : [h('p', { className: 'empty' }, 'Your queue is empty. Press Fill it in or Save for later on an alert.')]));
 }
 
 // ------------------------------------------------------------------ detail
@@ -184,14 +199,14 @@ function pick(id) {
 async function detail(force) {
   const box = $('.detail');
   if (!box) return;
-  const role = tab === 'alerts' ? pool().find(r => keyOf(r) === picked) : null;
+  const role = tab === 'alerts' ? pool().find(r => keyOf(r) === picked) || linkedRole() : null;
   const job = tab === 'alerts' ? role && jobFor(role.id) : jobs.find(j => j.id === picked);
   if (!job && !role) {
     if (picked && !jobs.length && !feed.roles.length) return;
     box.replaceChildren(h('p', { className: 'empty' }, tab === 'alerts' ? 'Pick an internship to read about it. Use the up and down arrow keys to move through the list.' : ''));
     drawn = ''; return;
   }
-  const stamp = job ? job.id + job.updated + job.status : 'role' + picked;
+  const stamp = job ? job.id + job.updated + job.status : 'role' + picked + (role.at || '');
   if (!force && (stamp === drawn || dirty.size)) return;
   const here = picked, top = drawn.slice(0, 12) === stamp.slice(0, 12) ? box.scrollTop : 0;
   if (job) {
@@ -228,6 +243,7 @@ function showRole(box, role, p) {
     heading(role),
     h('div', { className: 'acts' }, btn('Fill it in', () => take(role, true), 'main', 'F'), btn('Save for later', () => take(role, false), '', 'S'), posting((p && p.url) || role.url)),
     facts(['Location', role.locations.join(' / ')], ['Sent to Discord', role.at && `${day(role.at)}, ${clock(role.at)}`], ['Posted', role.posted && ago(role.posted)], ['Apply on', p && siteName(p.host)]),
+    role === linked ? h('p', { className: 'status' }, `This link isn\u2019t in your Discord alerts yet. It goes to ${new URL(role.url).host}. Only add it if you opened it from Discord.`) : '',
     p && p.closed && h('p', { className: 'status error' }, 'This posting looks closed.') || '',
     !p ? h('p', { className: 'desc meta' }, 'Loading the posting\u2026') : p.description ? prose(p.description) : h('p', { className: 'desc meta' }, 'There\u2019s no preview for this site. Open the posting to read it.'));
 }
@@ -397,9 +413,10 @@ async function tick(force) {
 function route() {
   const [name, id] = location.hash.slice(1).split('/');
   dirty.clear(); drawn = ''; listed = '';
-  if (tab === 'alerts' && name !== 'alerts' && feed.roles.length) localStorage.seen = feed.roles[0].at;
+  linked = readLink(location.hash);
+  if (tab === 'alerts' && !['alerts', 'new'].includes(name) && feed.roles.length) localStorage.seen = feed.roles[0].at;
   tab = ['queue', 'applied', 'profile'].includes(name) ? name : 'alerts';
-  picked = tab === 'queue' && id ? id : null;
+  picked = tab === 'queue' && id ? id : linked && linked.id;
   document.querySelectorAll('.top a').forEach(a => a.dataset.tab === tab ? a.setAttribute('aria-current', 'page') : a.removeAttribute('aria-current'));
   ({ alerts: drawAlerts, queue: drawQueue, applied: drawApplied, profile: attempt(drawProfile) })[tab]();
 }

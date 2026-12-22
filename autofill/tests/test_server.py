@@ -7,6 +7,7 @@ import tempfile
 import time
 import unittest
 from unittest import mock
+from urllib.parse import parse_qsl
 
 import requests
 
@@ -42,15 +43,22 @@ class ServerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.client.post("/api/profile", headers=W | {"Origin": "https://evil.com"}, json={})).status, 403)
         self.assertEqual((await self.client.post("/api/profile", headers=W | {"Origin": f"http://{H['Host']}"}, json={})).status, 200)
 
-    async def test_discord_link_queues_but_never_starts_filling(self):
-        with mock.patch.object(self.app[server.ENGINE], "start") as start:
-            r = await self.client.get("/open", params={"u": "https://jobs.example.com/1?utm_source=x", "c": "Acme", "t": "Intern"},
-                                      headers=H, allow_redirects=False)
-            self.assertEqual(r.status, 303)
-            jid = r.headers["Location"].split("/")[-1]
-            start.assert_not_called()
-        jobs = (await (await self.client.get("/api/state", headers=H)).json())["jobs"]
-        self.assertEqual([(j["id"], j["company"], j["status"]) for j in jobs], [(jid, "Acme", "opened")])
+    async def test_discord_link_shows_the_job_but_changes_nothing(self):
+        # Any website can send the browser to /open, so it must not touch the queue.
+        sent = {"u": "https://jobs.example.com/1?a=b&c=50%25#x/y", "c": "A&B + Co=", "t": "Intern (R/D) 100% é?#"}
+        r = await self.client.get("/open", params=sent, headers=H, allow_redirects=False)
+        self.assertEqual(r.status, 303)
+        page, _, about = r.headers["Location"].partition("?")
+        self.assertEqual(page, "/#new/" + job_id(sent["u"]))
+        self.assertEqual(dict(parse_qsl(about)), sent)
+        self.assertEqual(await self.listed(), [])
+        postings.details.assert_not_called()
+
+    async def test_other_sites_cannot_add_jobs(self):
+        body = {"url": "https://jobs.example.com/1"}
+        self.assertEqual((await self.client.post("/api/add", headers=H, json=body)).status, 403)
+        self.assertEqual((await self.client.post("/api/add", headers=W | {"Origin": "https://evil.com"}, json=body)).status, 403)
+        self.assertEqual(await self.listed(), [])
 
     async def test_bad_links_refused(self):
         for u in ("javascript:alert(1)", "file:///etc/passwd", "", "https://"):
@@ -95,8 +103,9 @@ class ServerTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_alerts_are_the_discord_list_newest_first(self):
         at = 1_797_900_000
-        lines = [json.dumps({"at": at + i // 2, "company": f"C{i}", "title": "Intern", "url": f"https://x.com/{i}", "locations": [], "star": i == 1})
-                 for i in range(4)] + ["not json", json.dumps({"at": at, "company": "Bad", "title": "x", "url": "javascript:alert(1)"})]
+        lines = [json.dumps({"msg": str(100 + i), "at": at + i // 2, "company": f"C{i}", "title": "Intern", "url": f"https://x.com/{i}", "locations": [], "star": i == 1})
+                 for i in (2, 0, 3, 1, 1)] + ["not json", json.dumps({"msg": "9", "at": at, "company": "Bad", "title": "x", "url": "javascript:alert(1)"}),
+                                              json.dumps({"at": at + 9, "company": "Never sent", "title": "x", "url": "https://x.com/9"})]
         reply = mock.Mock(status_code=200, text="\n".join(lines), headers={"ETag": "a"})
         feed = self.app[server.FEED]
         with mock.patch("autofill.alerts.requests.get", return_value=reply):

@@ -11,9 +11,10 @@ import re
 import sys
 import time
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import urlencode, urlparse
 
 from aiohttp import web
+from yarl import URL
 
 import bot
 import sources
@@ -62,13 +63,14 @@ def job_or_404(request) -> dict:
 
 
 async def open_job(request):
-    """Where the Discord link lands: queue the job and show it."""
+    """Where the Discord link lands. Any website can link here too, so this only
+    shows the job. Saving it takes a button press, which goes through /api/add."""
     url = request.query.get("u", "").strip()
     parts = urlparse(url)
     if parts.scheme not in ("http", "https") or not parts.netloc or len(url) > 2000:
         raise web.HTTPBadRequest(text="That link isn't a web address")
-    job = await add_job(request.app, url, request.query.get("c", ""), request.query.get("t", ""))
-    raise web.HTTPSeeOther(f"/#queue/{job['id']}")
+    about = urlencode({"u": url, "c": request.query.get("c", "")[:200], "t": request.query.get("t", "")[:300]})
+    raise web.HTTPSeeOther(URL(f"/#new/{job_id(url)}?{about}", encoded=True))  # or aiohttp would unescape it
 
 
 def background(app, coro) -> None:

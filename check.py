@@ -102,7 +102,6 @@ def main() -> int:
         for listing in select_new(matches, seen):
             try:
                 post_message(token, channel_id, format_message(listing, mention))
-                feed.record(listing)
                 seen.update(listing["seen_keys"])
                 sent += 1
                 log.info("Alerted: %s — %s", listing["company"], listing["title"])
@@ -111,8 +110,7 @@ def main() -> int:
                 log.error("Failed to send alert for %s: %s", listing["url"], exc)
 
     state.save_seen(seen)
-    if sent:
-        feed.publish()
+    feed.sync(token, channel_id, matches)
 
     if heartbeat:
         done = int(time.time())

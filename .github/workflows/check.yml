@@ -49,8 +49,8 @@ jobs:
           for i in $(seq 1 16); do
             echo "=== check $i/16 at $(date -u) ==="
             python check.py || echo "check $i failed; continuing"
-            if ! git diff --quiet -- seen_urls.json; then
-              git add seen_urls.json
+            if ! git diff --quiet HEAD -- seen_urls.json alerts.jsonl; then
+              git add seen_urls.json alerts.jsonl
               git commit -m "Update seen_urls state"
               git pull --rebase origin main && git push || echo "state push failed; retrying next check"
             fi

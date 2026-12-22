@@ -129,41 +129,64 @@ class Pings(unittest.TestCase):
 
 
 class Feed(unittest.TestCase):
-    """The dashboard's list must be exactly what was posted in Discord."""
+    """The dashboard's list must be exactly what is in the Discord channel."""
+
+    def setUp(self):
+        d = tempfile.TemporaryDirectory(); self.addCleanup(d.cleanup)
+        self.channel = []  # oldest first
+        for p in (mock.patch.object(feed, "FILE", os.path.join(d.name, "a.jsonl")), mock.patch.object(feed.requests, "get", self.get),
+                  mock.patch.object(feed.time, "sleep"), mock.patch.dict("os.environ", {"GITHUB_ACTIONS": ""})):
+            p.start(); self.addCleanup(p.stop)
+
+    def post(self, _token, _channel, text):
+        if "**C2**" in text:
+            raise requests.ConnectionError("Discord hiccup")
+        self.channel.append({"id": str(len(self.channel) + 1), "content": text, "author": {"bot": True},
+                             "timestamp": "2026-12-22T05:21:24.123000+00:00"})
+
+    def get(self, _url, params, **_):
+        newer = [m for m in self.channel if int(m["id"]) > params["after"]][:params["limit"]]
+        return mock.Mock(status_code=200, json=lambda: newer[::-1])
+
+    def rows(self):
+        with open(feed.FILE, encoding="utf-8") as f:
+            return [json.loads(line) for line in f]
 
     def test_feed_is_what_discord_got(self):
-        jobs = [listing(f"https://x.com/{i}", company=f"C{i}", age_days=0) for i in range(4)]
+        jobs = [listing(f"https://x.com/{i}", company=f"C{i}", locations=[f"Town {n}" for n in range(8)]) for i in range(4)]
         old = listing("https://x.com/old", company="Old")
-        posted = []
+        seen = {state.KEYS_V2, old["normalized_url"], *state._known_boards()}
+        env = {"DISCORD_BOT_TOKEN": "x", "DISCORD_CHANNEL_ID": "1", "HEARTBEAT": "true"}
+        with mock.patch.dict("os.environ", env), mock.patch.object(check, "post_message", self.post), \
+                mock.patch.object(sources, "fetch_all", return_value=[old, *jobs]), \
+                mock.patch.object(state, "state_exists", return_value=True), \
+                mock.patch.object(state, "load_seen", return_value=seen), mock.patch.object(state, "save_seen"):
+            self.assertEqual(check.main(), 0)
+        self.assertEqual([r["company"] for r in self.rows()], ["C0", "C1", "C3"])
+        self.assertEqual(len(self.rows()[0]["locations"]), 8, "keeps the places Discord shortens")
 
-        def post(_token, _channel, text):
-            if "**C2**" in text:
-                raise requests.ConnectionError("Discord hiccup")
-            posted.append(text)
+    def test_missed_alerts_are_caught_up_and_strays_removed(self):
+        for i in range(250):
+            self.post(0, 0, bot.format_message(listing(f"https://x.com/{i}", title=f"T{i}", is_target=i == 7), "<@1>"))
+        feed.sync("x", "1", [])
+        first = self.rows()
+        self.assertEqual([r["title"] for r in first], [f"T{i}" for i in range(250)])
+        self.assertEqual([r["title"] for r in first if r["star"]], ["T7"])
+        with open(feed.FILE, "a", encoding="utf-8") as f:  # a repeated line, and one that never was in Discord
+            f.write(json.dumps(first[3]) + "\n" + json.dumps({"at": 1, "company": "Stray", "title": "x", "url": "https://x.com/s"}) + "\n")
+        self.post(0, 0, "🟢 **Internship Check**")
+        self.post(0, 0, bot.format_message(listing("https://x.com/new", title="New")))
+        feed.sync("x", "1", [])
+        self.assertEqual(self.rows()[:-1], first)
+        self.assertEqual(self.rows()[-1]["title"], "New")
 
-        with tempfile.TemporaryDirectory() as d:
-            path = os.path.join(d, "alerts.jsonl")
-            env = {"DISCORD_BOT_TOKEN": "x", "DISCORD_CHANNEL_ID": "1", "HEARTBEAT": "true", "GITHUB_ACTIONS": ""}
-            seen = {state.KEYS_V2, old["normalized_url"], *state._known_boards()}
-            with mock.patch.dict("os.environ", env), mock.patch.object(feed, "FILE", path), \
-                    mock.patch.object(check, "post_message", post), mock.patch.object(check.time, "sleep"), \
-                    mock.patch.object(sources, "fetch_all", return_value=[old, *jobs]), \
-                    mock.patch.object(state, "state_exists", return_value=True), \
-                    mock.patch.object(state, "load_seen", return_value=seen), mock.patch.object(state, "save_seen"):
-                self.assertEqual(check.main(), 0)
-            with open(path) as f:
-                rows = [json.loads(line) for line in f]
-        self.assertEqual([r["company"] for r in rows], ["C0", "C1", "C3"])
-        self.assertEqual([r["company"] for r in rows], [t.split("**")[1] for t in posted if "🚨 **" in t])
-
-    def test_old_alerts_are_trimmed(self):
-        with tempfile.TemporaryDirectory() as d, mock.patch.object(feed, "FILE", os.path.join(d, "a.jsonl")), \
-                mock.patch.object(feed, "KEEP", 5), mock.patch.dict("os.environ", {"GITHUB_ACTIONS": ""}):
-            with open(feed.FILE, "w") as f:
-                f.writelines(f"{i}\n" for i in range(1006))
-            feed.publish()
-            with open(feed.FILE) as f:
-                self.assertEqual(f.read().split(), ["1001", "1002", "1003", "1004", "1005"])
+    def test_discord_being_down_changes_nothing(self):
+        self.post(0, 0, bot.format_message(listing("https://x.com/1")))
+        feed.sync("x", "1", [])
+        before = self.rows()
+        with mock.patch.object(feed.requests, "get", side_effect=requests.ConnectionError("down")):
+            feed.sync("x", "1", [])
+        self.assertEqual(self.rows(), before)
 
 
 class Message(unittest.TestCase):

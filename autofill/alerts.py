@@ -13,20 +13,21 @@ log = logging.getLogger("alerts")
 
 
 def parse(text: str) -> list[dict]:
-    """Newest first. Skips anything that isn't a usable alert."""
-    rows = []
-    for i, line in enumerate(text.splitlines()):
+    """Newest first, in the channel's own order (message ids only go up).
+    Skips anything that isn't a usable alert."""
+    rows = {}
+    for line in text.splitlines():
         try:
             r = json.loads(line)
             url = r["url"]
             if not url.startswith(("https://", "http://")):
                 continue
-            rows.append((int(r["at"]), i, {
+            rows[int(r["msg"])] = {
                 "id": job_id(url), "at": int(r["at"]), "company": str(r["company"]), "title": str(r["title"]), "url": url,
-                "locations": [str(x) for x in r.get("locations") or []], "star": bool(r.get("star")), "posted": r.get("posted") or 0}))
+                "locations": [str(x) for x in r.get("locations") or []], "star": bool(r.get("star")), "posted": r.get("posted") or 0}
         except (ValueError, KeyError, TypeError, AttributeError):
             continue
-    return [r for _, _, r in sorted(rows, key=lambda x: x[:2], reverse=True)]
+    return [rows[k] for k in sorted(rows, reverse=True)]
 
 
 class Feed:
