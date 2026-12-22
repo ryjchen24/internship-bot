@@ -1,5 +1,5 @@
 COMPANY TRACKING COVERAGE
-Generated: 2026-12-21
+Generated: 2026-12-22
 
 Two community trackers cover every company:
   - SimplifyJobs/Summer2027-Internships (github)
@@ -10,10 +10,11 @@ are caught without waiting for the trackers. Watchlist companies on Workday or
 custom career sites have no public board API and are covered by the trackers.
 
 ================================================================
-DIRECT CAREER BOARDS (628: 336 Ashby, 267 Greenhouse, 25 Lever)
+DIRECT CAREER BOARDS (701: 371 Ashby, 301 Greenhouse, 29 Lever)
 ================================================================
   1Password                          ashby       https://jobs.ashbyhq.com/1password
   1X                                 ashby       https://jobs.ashbyhq.com/1x
+  a16z                               greenhouse  https://boards.greenhouse.io/a16z
   Abridge                            ashby       https://jobs.ashbyhq.com/abridge
   Abundant                           ashby       https://jobs.ashbyhq.com/abundant
   Actively AI                        greenhouse  https://boards.greenhouse.io/activelyai
@@ -37,25 +38,32 @@ DIRECT CAREER BOARDS (628: 336 Ashby, 267 Greenhouse, 25 Lever)
   Allen Institute for AI             greenhouse  https://boards.greenhouse.io/thealleninstitute
   Alljoined                          ashby       https://jobs.ashbyhq.com/alljoined
   Alloy                              greenhouse  https://boards.greenhouse.io/alloy
+  AllTrails                          lever       https://jobs.lever.co/alltrails
   AlphaSense                         greenhouse  https://boards.greenhouse.io/alphasense
+  ALSO                               ashby       https://jobs.ashbyhq.com/ridealso
   Ambi Robotics                      lever       https://jobs.lever.co/ambirobotics
   Ambience Healthcare                ashby       https://jobs.ashbyhq.com/ambiencehealthcare
   Ambrook                            ashby       https://jobs.ashbyhq.com/ambrook
   AMI                                ashby       https://jobs.ashbyhq.com/ami
   Amperity                           greenhouse  https://boards.greenhouse.io/amperity
   Amplify                            ashby       https://jobs.ashbyhq.com/amplify
+  Amplitude                          ashby       https://jobs.ashbyhq.com/amplitude
   Anchorage Digital                  lever       https://jobs.lever.co/anchorage
   Anduril                            greenhouse  https://boards.greenhouse.io/andurilindustries
   Anterior                           ashby       https://jobs.ashbyhq.com/anterior
+  Anthelion Capital                  ashby       https://jobs.ashbyhq.com/anthelioncap
   Anthropic                          greenhouse  https://boards.greenhouse.io/anthropic
   Antithesis                         ashby       https://jobs.ashbyhq.com/antithesis
   Anyscale                           ashby       https://jobs.ashbyhq.com/anyscale
   Apex                               ashby       https://jobs.ashbyhq.com/apex-technology-inc
   Apollo Research                    lever       https://jobs.lever.co/apolloresearch
+  Appian                             greenhouse  https://boards.greenhouse.io/appian
+  Applied Compute                    ashby       https://jobs.ashbyhq.com/Applied%20Compute
   Applied Intuition                  ashby       https://jobs.ashbyhq.com/applied
   AppLovin                           greenhouse  https://boards.greenhouse.io/applovin
   Apptronik                          greenhouse  https://boards.greenhouse.io/apptronik
   AQR                                greenhouse  https://boards.greenhouse.io/aqr
+  Aquatic                            greenhouse  https://boards.greenhouse.io/aquaticcapitalmanagement
   Arc                                greenhouse  https://boards.greenhouse.io/arcboatcompany
   Arcesium                           greenhouse  https://boards.greenhouse.io/arcesiumllc
   Archer Aviation                    greenhouse  https://boards.greenhouse.io/archer56
@@ -71,11 +79,15 @@ DIRECT CAREER BOARDS (628: 336 Ashby, 267 Greenhouse, 25 Lever)
   Astera Labs                        greenhouse  https://boards.greenhouse.io/asteraearlycareer2027
   Astranis                           greenhouse  https://boards.greenhouse.io/astranis
   Astronomer                         ashby       https://jobs.ashbyhq.com/astronomer
+  Atalanta                           ashby       https://jobs.ashbyhq.com/atalanta
   Atoms                              greenhouse  https://boards.greenhouse.io/cssmerge
   Atoms                              greenhouse  https://boards.greenhouse.io/atoms
   Attentive                          greenhouse  https://boards.greenhouse.io/attentive
   Attio                              ashby       https://jobs.ashbyhq.com/attio
+  Auctor                             ashby       https://jobs.ashbyhq.com/auctor
   Aurora Innovation                  ashby       https://jobs.ashbyhq.com/aurora-operations-inc
+  Ava Labs                           ashby       https://jobs.ashbyhq.com/ava-labs
+  Aven                               ashby       https://jobs.ashbyhq.com/aven
   Axiom Math                         ashby       https://jobs.ashbyhq.com/axiommath
   Axon                               greenhouse  https://boards.greenhouse.io/axontalentcommunity
   Base Power                         ashby       https://jobs.ashbyhq.com/base-power
@@ -88,6 +100,7 @@ DIRECT CAREER BOARDS (628: 336 Ashby, 267 Greenhouse, 25 Lever)
   Belvedere Trading                  lever       https://jobs.lever.co/belvederetrading
   Benchling                          ashby       https://jobs.ashbyhq.com/benchling
   Betterment                         greenhouse  https://boards.greenhouse.io/betterment
+  BetterUp                           ashby       https://jobs.ashbyhq.com/betterup
   Binance.US                         ashby       https://jobs.ashbyhq.com/binance.us
   Biohub                             greenhouse  https://boards.greenhouse.io/biohub
   BitGo                              greenhouse  https://boards.greenhouse.io/bitgo
@@ -116,6 +129,7 @@ DIRECT CAREER BOARDS (628: 336 Ashby, 267 Greenhouse, 25 Lever)
   Carta                              greenhouse  https://boards.greenhouse.io/carta
   Cartesia                           ashby       https://jobs.ashbyhq.com/cartesia
   Cartesian Systems                  greenhouse  https://boards.greenhouse.io/cartesiansystems
+  Category Labs                      ashby       https://jobs.ashbyhq.com/category-labs
   Celonis                            greenhouse  https://boards.greenhouse.io/celonis
   Cerebras                           ashby       https://jobs.ashbyhq.com/cerebras
   Chai Discovery                     ashby       https://jobs.ashbyhq.com/chaidiscovery
@@ -135,6 +149,8 @@ DIRECT CAREER BOARDS (628: 336 Ashby, 267 Greenhouse, 25 Lever)
   ClickHouse                         ashby       https://jobs.ashbyhq.com/clickhouse
   Clockwork Systems                  greenhouse  https://boards.greenhouse.io/clockworksystems
   Cloudflare                         greenhouse  https://boards.greenhouse.io/cloudflare
+  Coalition                          greenhouse  https://boards.greenhouse.io/coalition
+  Cockroach Labs                     greenhouse  https://boards.greenhouse.io/cockroachlabs
   Coco Robotics                      ashby       https://jobs.ashbyhq.com/cocodelivery
   Code Metal                         ashby       https://jobs.ashbyhq.com/code-metal
   CodeRabbit                         ashby       https://jobs.ashbyhq.com/coderabbit
@@ -151,6 +167,8 @@ DIRECT CAREER BOARDS (628: 336 Ashby, 267 Greenhouse, 25 Lever)
   Coram AI                           ashby       https://jobs.ashbyhq.com/coram-ai
   CoreWeave                          greenhouse  https://boards.greenhouse.io/coreweave
   Coupang                            greenhouse  https://boards.greenhouse.io/coupang
+  Courier Health                     greenhouse  https://boards.greenhouse.io/courierhealth
+  Cowboy Space                       ashby       https://jobs.ashbyhq.com/cowboyspace
   Cresta                             greenhouse  https://boards.greenhouse.io/cresta
   Cribl                              ashby       https://jobs.ashbyhq.com/cribl
   Crosby                             ashby       https://jobs.ashbyhq.com/crosby
@@ -173,6 +191,7 @@ DIRECT CAREER BOARDS (628: 336 Ashby, 267 Greenhouse, 25 Lever)
   Discord                            greenhouse  https://boards.greenhouse.io/discord
   Distyl AI                          ashby       https://jobs.ashbyhq.com/distyl
   Docker                             ashby       https://jobs.ashbyhq.com/docker
+  Domino Data Lab                    greenhouse  https://boards.greenhouse.io/dominodatalab
   DoorDash                           greenhouse  https://boards.greenhouse.io/doordashusa
   DoorDash                           greenhouse  https://boards.greenhouse.io/doordashcanada
   Doppel                             ashby       https://jobs.ashbyhq.com/doppel
@@ -195,8 +214,10 @@ DIRECT CAREER BOARDS (628: 336 Ashby, 267 Greenhouse, 25 Lever)
   Eight Sleep                        ashby       https://jobs.ashbyhq.com/eightsleep
   Elastic                            greenhouse  https://boards.greenhouse.io/elastic
   ElevenLabs                         ashby       https://jobs.ashbyhq.com/elevenlabs
+  Ellipsis Labs                      ashby       https://jobs.ashbyhq.com/ellipsislabs
   Ema                                ashby       https://jobs.ashbyhq.com/ema
   Encord                             ashby       https://jobs.ashbyhq.com/encord
+  Endex                              ashby       https://jobs.ashbyhq.com/endex
   Engineers Gate                     greenhouse  https://boards.greenhouse.io/engineersgate
   Enova                              greenhouse  https://boards.greenhouse.io/enova
   Epic Games                         greenhouse  https://boards.greenhouse.io/epicgames
@@ -227,11 +248,17 @@ DIRECT CAREER BOARDS (628: 336 Ashby, 267 Greenhouse, 25 Lever)
   Form Energy                        ashby       https://jobs.ashbyhq.com/formenergy
   Formation Bio                      ashby       https://jobs.ashbyhq.com/formationbio
   Formlabs                           greenhouse  https://boards.greenhouse.io/formlabs
+  Formlabs                           greenhouse  https://boards.greenhouse.io/formlabsinternships
+  Forus                              ashby       https://jobs.ashbyhq.com/forus
   Forward Networks                   greenhouse  https://boards.greenhouse.io/forwardnetworks
   Freeform                           greenhouse  https://boards.greenhouse.io/freeformfuturecorp
+  FSH Technologies                   ashby       https://jobs.ashbyhq.com/FSH
   G2                                 ashby       https://jobs.ashbyhq.com/G2
   Galaxy                             greenhouse  https://boards.greenhouse.io/galaxydigitalservices
+  Gallup                             greenhouse  https://boards.greenhouse.io/gallup
+  GameChanger                        ashby       https://jobs.ashbyhq.com/gamechanger
   Gamma                              ashby       https://jobs.ashbyhq.com/gamma
+  Garda Capital                      greenhouse  https://boards.greenhouse.io/gardacp
   Gecko Robotics                     ashby       https://jobs.ashbyhq.com/gecko-robotics
   Gelber Group                       greenhouse  https://boards.greenhouse.io/gelbergroup
   Gemini                             greenhouse  https://boards.greenhouse.io/gemini
@@ -242,7 +269,10 @@ DIRECT CAREER BOARDS (628: 336 Ashby, 267 Greenhouse, 25 Lever)
   Genesis AI                         ashby       https://jobs.ashbyhq.com/genesis
   Genesis Molecular AI               ashby       https://jobs.ashbyhq.com/genesis-molecular-ai
   Geneva Trading                     greenhouse  https://boards.greenhouse.io/genevatrading
+  Genius Sports                      greenhouse  https://boards.greenhouse.io/geniussports
+  GenMD                              ashby       https://jobs.ashbyhq.com/genmd
   Giga                               ashby       https://jobs.ashbyhq.com/gigaml
+  Gimlet Labs                        ashby       https://jobs.ashbyhq.com/gimlet
   Glean                              greenhouse  https://boards.greenhouse.io/gleanwork
   GoFundMe                           greenhouse  https://boards.greenhouse.io/gofundme
   Grafana Labs                       greenhouse  https://boards.greenhouse.io/grafanalabs
@@ -255,12 +285,14 @@ DIRECT CAREER BOARDS (628: 336 Ashby, 267 Greenhouse, 25 Lever)
   Gumloop                            ashby       https://jobs.ashbyhq.com/Gumloop
   Gusto                              greenhouse  https://boards.greenhouse.io/gusto
   Hadrian                            ashby       https://jobs.ashbyhq.com/hadrian-automation
+  Haize Labs                         greenhouse  https://boards.greenhouse.io/haizelabs
   Handshake                          ashby       https://jobs.ashbyhq.com/handshake
   HappyRobot                         ashby       https://jobs.ashbyhq.com/happyrobot.ai
   Harmonic                           ashby       https://jobs.ashbyhq.com/harmonic
   Harvey                             ashby       https://jobs.ashbyhq.com/harvey
   Headlands Technologies             greenhouse  https://boards.greenhouse.io/headlandstechnologiesllc
   Headway                            ashby       https://jobs.ashbyhq.com/headway
+  Heartflow                          greenhouse  https://boards.greenhouse.io/heartflowinc
   Hermeus                            lever       https://jobs.lever.co/hermeus
   Hex                                ashby       https://jobs.ashbyhq.com/hex
   HeyGen                             greenhouse  https://boards.greenhouse.io/heygen
@@ -278,8 +310,10 @@ DIRECT CAREER BOARDS (628: 336 Ashby, 267 Greenhouse, 25 Lever)
   Hume AI                            ashby       https://jobs.ashbyhq.com/hume-ai
   Hyperbolic                         ashby       https://jobs.ashbyhq.com/hyperbolic
   iCapital Network                   greenhouse  https://boards.greenhouse.io/icapitalnetwork
+  ICONIQ                             greenhouse  https://boards.greenhouse.io/iconiqhandshake
   ID.me                              greenhouse  https://boards.greenhouse.io/idmeuniversityrecruiting
   Ideogram                           ashby       https://jobs.ashbyhq.com/ideogram
+  IEX                                greenhouse  https://boards.greenhouse.io/iex-interns
   Illumio                            ashby       https://jobs.ashbyhq.com/illumio
   Imbue                              greenhouse  https://boards.greenhouse.io/imbue
   IMC                                greenhouse  https://boards.greenhouse.io/imc
@@ -291,7 +325,9 @@ DIRECT CAREER BOARDS (628: 336 Ashby, 267 Greenhouse, 25 Lever)
   Instacart                          greenhouse  https://boards.greenhouse.io/instacart
   InstaLILY                          greenhouse  https://boards.greenhouse.io/instalilyai
   Institute of Foundation Models     lever       https://jobs.lever.co/ifm-us
+  Integrate                          ashby       https://jobs.ashbyhq.com/integrate
   Intercom                           greenhouse  https://boards.greenhouse.io/intercom
+  InterSystems                       greenhouse  https://boards.greenhouse.io/intersystems
   Intrinsic                          greenhouse  https://boards.greenhouse.io/intrinsicrobotics
   Inversion Space                    greenhouse  https://boards.greenhouse.io/inversionspace
   IonQ                               greenhouse  https://boards.greenhouse.io/ionq
@@ -351,6 +387,7 @@ DIRECT CAREER BOARDS (628: 336 Ashby, 267 Greenhouse, 25 Lever)
   Maven Securities                   greenhouse  https://boards.greenhouse.io/emergingtalent
   May Mobility                       greenhouse  https://boards.greenhouse.io/maymobility
   Mechanize                          ashby       https://jobs.ashbyhq.com/mechanize
+  Melius                             ashby       https://jobs.ashbyhq.com/melius
   MEMX                               greenhouse  https://boards.greenhouse.io/memx
   Mercor                             ashby       https://jobs.ashbyhq.com/mercor
   Mercury                            greenhouse  https://boards.greenhouse.io/mercury
@@ -378,11 +415,14 @@ DIRECT CAREER BOARDS (628: 336 Ashby, 267 Greenhouse, 25 Lever)
   Nebius                             greenhouse  https://boards.greenhouse.io/nebius
   NeoCognition                       ashby       https://jobs.ashbyhq.com/neocognition
   Neros Technologies                 greenhouse  https://boards.greenhouse.io/nerostechnologies
+  Netic                              ashby       https://jobs.ashbyhq.com/netic
   Neuralink                          greenhouse  https://boards.greenhouse.io/neuralink
   New Relic                          greenhouse  https://boards.greenhouse.io/newrelic
   NewsBreak                          greenhouse  https://boards.greenhouse.io/newsbreak
   Nextdoor                           greenhouse  https://boards.greenhouse.io/nextdoor
   Niantic Spatial                    ashby       https://jobs.ashbyhq.com/niantic-spatial
+  Nimble Robotics                    greenhouse  https://boards.greenhouse.io/nimblerobotics
+  Nintendo                           greenhouse  https://boards.greenhouse.io/nintendo
   Nooks                              ashby       https://jobs.ashbyhq.com/nooks
   Norm AI                            ashby       https://jobs.ashbyhq.com/norm
   Normal Computing                   ashby       https://jobs.ashbyhq.com/normalcomputing
@@ -452,21 +492,28 @@ DIRECT CAREER BOARDS (628: 336 Ashby, 267 Greenhouse, 25 Lever)
   Prime Intellect                    ashby       https://jobs.ashbyhq.com/primeintellect
   Primer                             ashby       https://jobs.ashbyhq.com/primer
   Pronto                             greenhouse  https://boards.greenhouse.io/pronto
+  Prosper                            lever       https://jobs.lever.co/prosper
   Public                             greenhouse  https://boards.greenhouse.io/public
   Pure Storage                       greenhouse  https://boards.greenhouse.io/purestorage
   Pylon                              ashby       https://jobs.ashbyhq.com/pylon-labs
   Quadrature Capital                 greenhouse  https://boards.greenhouse.io/quadraturecapital
+  Quadric                            ashby       https://jobs.ashbyhq.com/quadric
   Quadrillion                        ashby       https://jobs.ashbyhq.com/quadrillion-labs
+  Quantbot Technologies              greenhouse  https://boards.greenhouse.io/quantbot-technologies
+  QuantCo                            lever       https://jobs.lever.co/quantco-
   Qube Research & Technologies       greenhouse  https://boards.greenhouse.io/quberesearchandtechnologies
   Qumulo                             ashby       https://jobs.ashbyhq.com/qumulo
   Quora                              ashby       https://jobs.ashbyhq.com/quora
+  Radar                              ashby       https://jobs.ashbyhq.com/radar
   Radiant Industries                 ashby       https://jobs.ashbyhq.com/radiant-industries
+  Radix Trading                      greenhouse  https://boards.greenhouse.io/radixuniversity
   Railway                            ashby       https://jobs.ashbyhq.com/railway
   Ramiel Capital                     ashby       https://jobs.ashbyhq.com/ramielcapital
   Ramp                               ashby       https://jobs.ashbyhq.com/ramp
   Range                              ashby       https://jobs.ashbyhq.com/range
   Read AI                            ashby       https://jobs.ashbyhq.com/read-ai
   Recursion                          greenhouse  https://boards.greenhouse.io/recursionpharmaceuticals
+  Red Ventures                       greenhouse  https://boards.greenhouse.io/redventures
   Reddit                             greenhouse  https://boards.greenhouse.io/reddit
   Redwood Research                   ashby       https://jobs.ashbyhq.com/redwoodresearch
   Reflect Orbital                    ashby       https://jobs.ashbyhq.com/reflect-orbital
@@ -479,14 +526,17 @@ DIRECT CAREER BOARDS (628: 336 Ashby, 267 Greenhouse, 25 Lever)
   Resend                             ashby       https://jobs.ashbyhq.com/resend
   Retell AI                          ashby       https://jobs.ashbyhq.com/retell-ai
   Revel                              ashby       https://jobs.ashbyhq.com/revel
+  Revise Robotics                    ashby       https://jobs.ashbyhq.com/reviserobotics
   Rho                                ashby       https://jobs.ashbyhq.com/rho
   Rhoda AI                           ashby       https://jobs.ashbyhq.com/rhoda-ai
   Ridgeline                          greenhouse  https://boards.greenhouse.io/ridgeline
   Rilla                              ashby       https://jobs.ashbyhq.com/rilla
   Rillet                             ashby       https://jobs.ashbyhq.com/rillet
+  Riot Games                         greenhouse  https://boards.greenhouse.io/riotgames
   Ripple                             greenhouse  https://boards.greenhouse.io/ripple
   Rivian and Volkswagen Group Techno ashby       https://jobs.ashbyhq.com/rivianvw.tech
   Ro                                 lever       https://jobs.lever.co/ro
+  Roam                               ashby       https://jobs.ashbyhq.com/tryroam
   Robinhood                          greenhouse  https://boards.greenhouse.io/robinhood
   Roblox                             greenhouse  https://boards.greenhouse.io/roblox
   Roboflow                           ashby       https://jobs.ashbyhq.com/roboflow
@@ -496,11 +546,13 @@ DIRECT CAREER BOARDS (628: 336 Ashby, 267 Greenhouse, 25 Lever)
   Rubrik                             greenhouse  https://boards.greenhouse.io/rubrik
   Runpod                             ashby       https://jobs.ashbyhq.com/runpod
   Runway                             ashby       https://jobs.ashbyhq.com/runway
+  Sage                               greenhouse  https://boards.greenhouse.io/sage49
   SambaNova                          greenhouse  https://boards.greenhouse.io/sambanovasystems
   Samsara                            greenhouse  https://boards.greenhouse.io/samsara
   Samsung Research                   greenhouse  https://boards.greenhouse.io/samsungresearchamerica
   Samsung Research                   greenhouse  https://boards.greenhouse.io/samsungresearchamericainternship
   Samsung Semiconductor              greenhouse  https://boards.greenhouse.io/samsungsemiconductor
+  San Francisco Data                 ashby       https://jobs.ashbyhq.com/sfdata
   SandboxAQ                          ashby       https://jobs.ashbyhq.com/sandboxaq
   Sandstone                          ashby       https://jobs.ashbyhq.com/sandstone
   Sardine                            ashby       https://jobs.ashbyhq.com/sardine
@@ -514,15 +566,18 @@ DIRECT CAREER BOARDS (628: 336 Ashby, 267 Greenhouse, 25 Lever)
   Sentry                             ashby       https://jobs.ashbyhq.com/sentry
   Serval                             ashby       https://jobs.ashbyhq.com/serval
   Sesame                             ashby       https://jobs.ashbyhq.com/sesame
+  Seven Research                     greenhouse  https://boards.greenhouse.io/sevenresearch
   Sezzle                             greenhouse  https://boards.greenhouse.io/sezzle
   SF Compute                         ashby       https://jobs.ashbyhq.com/sfcompute
   Shield AI                          ashby       https://jobs.ashbyhq.com/shield
   Sierra                             ashby       https://jobs.ashbyhq.com/Sierra
   Sieve                              ashby       https://jobs.ashbyhq.com/sieve
   Sigma Computing                    greenhouse  https://boards.greenhouse.io/sigmacomputing
+  Simbe Robotics                     lever       https://jobs.lever.co/SimbeRobotics
   Simile                             ashby       https://jobs.ashbyhq.com/simile
   SingleStore                        greenhouse  https://boards.greenhouse.io/singlestore
   Skild AI                           greenhouse  https://boards.greenhouse.io/skildai-careers
+  Skyband Systems                    ashby       https://jobs.ashbyhq.com/Skyband%20Systems
   Skydio                             ashby       https://jobs.ashbyhq.com/skydio
   Smartsheet                         greenhouse  https://boards.greenhouse.io/smartsheetur
   Smartsheet                         greenhouse  https://boards.greenhouse.io/smartsheetjobads
@@ -530,7 +585,9 @@ DIRECT CAREER BOARDS (628: 336 Ashby, 267 Greenhouse, 25 Lever)
   Snowflake                          ashby       https://jobs.ashbyhq.com/snowflake
   Snyk                               ashby       https://jobs.ashbyhq.com/snyk
   Socure                             ashby       https://jobs.ashbyhq.com/socure
+  SoFi                               greenhouse  https://boards.greenhouse.io/sofi
   Sony Interactive Entertainment     greenhouse  https://boards.greenhouse.io/sonyinteractiveentertainmentglobal
+  Soros Fund Management              greenhouse  https://boards.greenhouse.io/familyoffice
   Sourcegraph                        greenhouse  https://boards.greenhouse.io/sourcegraph91
   SpaceX                             greenhouse  https://boards.greenhouse.io/spacex
   Span                               ashby       https://jobs.ashbyhq.com/span
@@ -556,6 +613,7 @@ DIRECT CAREER BOARDS (628: 336 Ashby, 267 Greenhouse, 25 Lever)
   Sycamore                           ashby       https://jobs.ashbyhq.com/sycamore
   Synthesia                          ashby       https://jobs.ashbyhq.com/synthesia
   Talos                              ashby       https://jobs.ashbyhq.com/Talos-Trading
+  Talroo                             greenhouse  https://boards.greenhouse.io/talroo
   Tanium                             greenhouse  https://boards.greenhouse.io/tanium
   Tavus                              ashby       https://jobs.ashbyhq.com/tavus
   Temporal                           ashby       https://jobs.ashbyhq.com/temporal
@@ -590,9 +648,11 @@ DIRECT CAREER BOARDS (628: 336 Ashby, 267 Greenhouse, 25 Lever)
   Uber Freight                       greenhouse  https://boards.greenhouse.io/uberfreight
   UiPath                             ashby       https://jobs.ashbyhq.com/uipath
   Unify                              ashby       https://jobs.ashbyhq.com/unify
+  Uniswap Labs                       ashby       https://jobs.ashbyhq.com/uniswap
   UnitX                              ashby       https://jobs.ashbyhq.com/unitxlabs
   Unstructured                       ashby       https://jobs.ashbyhq.com/unstructured
   Until Labs                         lever       https://jobs.lever.co/until
+  Upstart                            greenhouse  https://boards.greenhouse.io/upstart
   Valar Atomics                      greenhouse  https://boards.greenhouse.io/valaratomics
   Valon                              ashby       https://jobs.ashbyhq.com/Valon
   Vannevar Labs                      greenhouse  https://boards.greenhouse.io/vannevarlabs
@@ -604,6 +664,7 @@ DIRECT CAREER BOARDS (628: 336 Ashby, 267 Greenhouse, 25 Lever)
   Vatic Labs                         greenhouse  https://boards.greenhouse.io/vaticlabs
   Veeva Systems                      lever       https://jobs.lever.co/veeva
   Vercel                             greenhouse  https://boards.greenhouse.io/vercel
+  Verition                           greenhouse  https://boards.greenhouse.io/veritiongroupllcinternships
   Verkada                            greenhouse  https://boards.greenhouse.io/verkada
   Vestwell                           greenhouse  https://boards.greenhouse.io/vestwell
   Viam                               greenhouse  https://boards.greenhouse.io/viamrobotics
@@ -614,13 +675,22 @@ DIRECT CAREER BOARDS (628: 336 Ashby, 267 Greenhouse, 25 Lever)
   Voleon                             ashby       https://jobs.ashbyhq.com/voleon
   Voloridge                          greenhouse  https://boards.greenhouse.io/voloridgeinvestmentmanagement
   Waabi                              lever       https://jobs.lever.co/waabi
+  Walleye Capital                    greenhouse  https://boards.greenhouse.io/walleyecapital-external-students
+  Walrus                             ashby       https://jobs.ashbyhq.com/walrusfi
   Warp                               ashby       https://jobs.ashbyhq.com/warp
+  Watershed                          ashby       https://jobs.ashbyhq.com/watershed
   Waymo                              greenhouse  https://boards.greenhouse.io/waymo
   Wayve                              ashby       https://jobs.ashbyhq.com/wayve
+  Wealth.com                         ashby       https://jobs.ashbyhq.com/wealth-com
   Wealthfront                        lever       https://jobs.lever.co/wealthfront
   Wealthsimple                       ashby       https://jobs.ashbyhq.com/wealthsimple
   Webflow                            ashby       https://jobs.ashbyhq.com/webflow
+  Weiss Asset Management             greenhouse  https://boards.greenhouse.io/weissassetmanagement
+  Whatnot                            ashby       https://jobs.ashbyhq.com/whatnot
+  Whop                               ashby       https://jobs.ashbyhq.com/whop
   WindBorne Systems                  ashby       https://jobs.ashbyhq.com/windborne-systems
+  Wing                               greenhouse  https://boards.greenhouse.io/wing
+  Winklevoss Capital                 ashby       https://jobs.ashbyhq.com/winklevosscapital
   Wispr Flow                         ashby       https://jobs.ashbyhq.com/wispr-flow
   Wiz                                greenhouse  https://boards.greenhouse.io/wizinc
   Workato                            greenhouse  https://boards.greenhouse.io/workato
@@ -634,9 +704,12 @@ DIRECT CAREER BOARDS (628: 336 Ashby, 267 Greenhouse, 25 Lever)
   Yext                               greenhouse  https://boards.greenhouse.io/yext
   Yotta Labs                         ashby       https://jobs.ashbyhq.com/yotta
   You.com                            greenhouse  https://boards.greenhouse.io/youcom
+  Yugabyte                           greenhouse  https://boards.greenhouse.io/yugabyte
   Zapier                             ashby       https://jobs.ashbyhq.com/zapier
+  Zeromatter                         ashby       https://jobs.ashbyhq.com/zeromatter
   Zip                                ashby       https://jobs.ashbyhq.com/zip
   Zipline                            greenhouse  https://boards.greenhouse.io/flyzipline
   ZipRecruiter                       greenhouse  https://boards.greenhouse.io/ziprecruiter
   Zocdoc                             greenhouse  https://boards.greenhouse.io/zocdoc
   Zoox                               lever       https://jobs.lever.co/zoox
+  Zscaler                            greenhouse  https://boards.greenhouse.io/zscaler

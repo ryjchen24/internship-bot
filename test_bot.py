@@ -14,6 +14,7 @@ import feed
 import filters
 import sources
 import state
+from autofill import postings
 
 
 def listing(url, company="Acme", title="Software Engineer Intern", board=None, age_days=0, **kw):
@@ -126,6 +127,60 @@ class Pings(unittest.TestCase):
 
     def test_original_watchlist_unchanged(self):
         self.assertTrue(self.ping("Mechanical Engineering Intern", "London", "SpaceX"))
+
+
+class Boards(unittest.TestCase):
+    """Boards that need special handling, and titles the filters used to drop."""
+
+    def test_board_list_is_clean_and_matches_tracking(self):
+        boards = sources.load_boards()
+        keys = [(b["ats"], b["slug"].lower()) for b in boards]
+        self.assertEqual(len(keys), len(set(keys)))
+        self.assertLessEqual({b["ats"] for b in boards}, set(sources.BOARD_WORKERS))
+        with open("tracking.txt", encoding="utf-8") as f:
+            listed = [line for line in f if "://" in line]
+        self.assertEqual(len(listed), len(boards))
+
+    def test_ashby_board_without_api_is_read_from_its_page(self):
+        data = {"jobBoard": {"jobPostings": [
+            {"id": "u1", "title": "Software Engineer Intern", "locationName": "SF", "secondaryLocations": [{"locationName": "NYC"}]},
+            {"id": "u2", "title": "Manager, International", "locationName": "London"}]}}
+        page = mock.Mock(status_code=200, text=f"<script>window.__appData = {json.dumps(data)};</script>")
+        gone = mock.Mock(status_code=404, text="")
+        gone.raise_for_status.side_effect = requests.HTTPError("404", response=gone)
+        cfg = {"company": "W", "ats": "ashby", "slug": "w"}
+        with mock.patch.object(sources.requests, "get", side_effect=lambda u, **_: gone if "api." in u else page):
+            found = sources._fetch_board(cfg)
+        self.assertEqual([(l["url"], l["locations"]) for l in found], [("https://jobs.ashbyhq.com/w/u1", ["SF", "NYC"])])
+        with mock.patch.object(sources.requests, "get", return_value=gone):
+            self.assertIsNone(sources._fetch_board(cfg), "a board that is really gone is still reported")
+
+    def test_generic_title_counts_as_software_only_where_marked(self):
+        jobs = {"jobs": [{"title": "Summer Internship 2027", "absolute_url": "https://boards.greenhouse.io/x/jobs/1"},
+                         {"title": "Sales Internship 2027", "absolute_url": "https://boards.greenhouse.io/x/jobs/2"}]}
+        cfg = {"company": "X", "ats": "greenhouse", "slug": "x"}
+        with mock.patch.object(sources, "_get_board_json", return_value=jobs):
+            self.assertEqual(bot.find_matches(sources._fetch_board(cfg)), [])
+            marked = sources._fetch_board({**cfg, "software_titles": r"^summer internship \d{4}$"})
+        self.assertEqual([m["title"] for m in bot.find_matches(marked)], ["Summer Internship 2027"])
+
+    def test_software_roles_with_unusual_titles_ping(self):
+        for title in ("Member of Technical Staff - Intern", "Applied Scientist Intern", "Engineer - Intern",
+                      "2027 Technology Internship (US)", "Deep Learning Researcher - Summer Intern"):
+            self.assertTrue(filters.deserves_ping("Harvey", title, ["New York"]), title)
+        for title in ("2027 Investment Internship (US)", "2027 Marketing Intern", "Biotechnology Intern"):
+            self.assertFalse(filters.deserves_ping("Harvey", title, ["New York"]), title)
+
+    def test_dashboard_reads_boards_with_a_space_or_no_api(self):
+        uid = "0a1b2c3d-1111-2222-3333-444455556666"
+        url = f"https://jobs.ashbyhq.com/Skyband%20Systems/{uid}"
+        self.assertEqual(postings.company_from(url), "Skyband Systems")
+        with mock.patch.object(postings, "_json", return_value={"jobs": [{"id": uid, "title": "T"}]}) as api:
+            self.assertEqual(postings.details(url)["title"], "T")
+        self.assertTrue(api.call_args[0][0].endswith("/Skyband%20Systems"))
+        page = {"posting": {"title": "P", "locationName": "SF", "secondaryLocationNames": ["NYC"], "descriptionHtml": "<p>Hi</p>"}}
+        with mock.patch.object(postings, "_json", return_value=None), mock.patch.object(sources, "ashby_page", return_value=page):
+            self.assertEqual(postings.details(url), {"title": "P", "locations": ["SF", "NYC"], "description": "Hi"})
 
 
 class Feed(unittest.TestCase):

@@ -20,7 +20,6 @@ PROFILE_FILE = HOME / "profile.json"
 DB_FILE = HOME / "jobs.db"
 FILES_DIR = HOME / "files"
 CHROME_DIR = HOME / "chrome"
-BROWSE_CACHE = HOME / "browse.json"
 ALERTS_FILE = HOME / "alerts.jsonl"
 FEED_URL = os.environ.get(
     "AUTOFILL_FEED_URL", "https://raw.githubusercontent.com/ryjchen24/internship-bot/main/alerts.jsonl")

@@ -3,8 +3,8 @@ const $ = s => document.querySelector(s);
 const main = $('#main');
 let tab = 'alerts', picked = null;   // picked: the row open on the right
 let jobs = [], missing = [], down = false;
-let feed = { v: '', roles: [], synced: 0 }, open = { roles: [], at: 0, when: 0 };
-let source = 'discord', words = '', starred = false, limit = 120;
+let feed = { v: '', roles: [], synced: 0 };
+let words = '', starred = false, byPosted = localStorage.sort === 'posted', limit = 120;
 let drawn = '', listed = '';
 let linked = null;  // the job a Discord link opened, not saved until you say so
 const dirty = new Set(), previews = new Map();
@@ -78,12 +78,19 @@ function row(o, id, extra) {
 }
 
 // ------------------------------------------------------------------ alerts
-const keyOf = r => r.at ? `${r.id}.${r.at}` : r.id;
-// The lists stop after this many days. Older alerts stay in alerts.jsonl, and
+const keyOf = r => `${r.id}.${r.at}`;
+// The list stops after this many days. Older alerts stay in alerts.jsonl, and
 // anything in Queue or Applied stays there however old it is.
 const MAX_DAYS = 2;
-const recent = list => list.filter(r => daysOld(r.at || r.posted) <= MAX_DAYS);
-const pool = () => recent(source === 'discord' ? feed.roles : open.roles);
+const recent = () => feed.roles.filter(r => daysOld(r.at) <= MAX_DAYS);
+// Midnight UTC means the source gave a date and no time. Read as a time, it
+// would land on the evening before in the US.
+const dateOnly = r => r.posted % 86400 === 0;
+function postedAt(r) {
+  const d = new Date(r.posted * 1000);
+  return !r.posted ? r.at : Math.min(r.at, dateOnly(r) ? new Date(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()) / 1000 : r.posted);
+}
+const timeOf = r => byPosted ? postedAt(r) : r.at;
 // Any website can make one of these links, so trust the alert over the link.
 const linkedRole = () => linked && picked === linked.id ? feed.roles.find(r => r.id === linked.id) || linked : null;
 function readLink(hash) {
@@ -93,22 +100,26 @@ function readLink(hash) {
 }
 function hits() {
   const ws = words.toLowerCase().split(/\s+/).filter(Boolean);
-  return pool().filter(r => (!starred || r.star || source === 'all') &&
+  const found = recent().filter(r => (!starred || r.star) &&
     (!ws.length || (t => ws.every(w => t.includes(w)))([r.company, r.title, ...r.locations].join(' ').toLowerCase())));
+  return byPosted ? found.sort((a, b) => postedAt(b) - postedAt(a)) : found;  // ties stay in Discord's order
 }
 const isLink = () => /^https?:\/\/\S+$/i.test(words.trim());
 
 function drawAlerts() {
   const find = h('input', { type: 'search', id: 'find', placeholder: 'Search, or paste a job link', 'aria-label': 'Search alerts or paste a job link', value: words,
     oninput: () => { words = find.value; limit = 120; listAlerts(true); } });
-  const chip = (label, on, fn) => h('button', { className: 'chip', 'aria-pressed': String(on), onclick: fn }, label);
-  const set = (src, star) => { source = src; starred = star; limit = 120; picked = null; drawAlerts(); if (src === 'all') loadOpen(); };
+  const chip = (label, title, on, fn) => h('button', { className: 'chip', title, 'aria-pressed': String(on), onclick: () => { fn(); limit = 120; picked = null; drawAlerts(); } }, label);
+  const sort = posted => () => { byPosted = posted; localStorage.sort = posted ? 'posted' : 'sent'; };
   main.replaceChildren(h('div', { className: 'split' + (picked ? ' open' : '') },
     h('div', { className: 'left' },
-      h('div', { className: 'tools' }, find, h('div', { className: 'switch' },
-        chip('Same as Discord', source === 'discord' && !starred, () => set('discord', false)),
-        chip('Starred', source === 'discord' && starred, () => set('discord', true)),
-        chip('All open roles', source === 'all', () => set('all', false)))),
+      h('div', { className: 'tools' }, find, h('div', { className: 'switches' },
+        h('div', { className: 'switch', role: 'group', 'aria-label': 'Show' },
+          chip('All', 'Every alert', !starred, () => { starred = false; }),
+          chip('Starred', 'Only starred alerts', starred, () => { starred = true; })),
+        h('div', { className: 'switch', role: 'group', 'aria-label': 'Sort by' },
+          chip('Sent', 'Sort by when it was sent to Discord', !byPosted, sort(false)),
+          chip('Posted', 'Sort by when the job was posted', byPosted, sort(true))))),
       h('div', { className: 'list' })),
     h('div', { className: 'detail' })));
   drawn = ''; listed = '';
@@ -123,7 +134,7 @@ function firstAlert() {
 function listAlerts(force) {
   const box = $('.list');
   if (!box) return;
-  const stamp = [new Date().toDateString(), source, starred, words, limit, picked, feed.v, open.when, jobs.map(j => j.id + j.status)].join();
+  const stamp = [new Date().toDateString(), starred, byPosted, words, limit, picked, feed.v, jobs.map(j => j.id + j.status)].join();
   if (!force && stamp === listed) return;
   listed = stamp;
   const top = box.scrollTop, found = hits(), out = [];
@@ -134,30 +145,23 @@ function listAlerts(force) {
     return;
   }
   const counts = {};
-  if (source === 'discord') for (const r of found) counts[day(r.at)] = (counts[day(r.at)] || 0) + 1;
+  for (const r of found) counts[day(timeOf(r))] = (counts[day(timeOf(r))] || 0) + 1;
   let last = '';
   for (const r of found.slice(0, limit)) {
-    if (source === 'discord' && day(r.at) !== last) { last = day(r.at); out.push(h('h2', {}, last, h('span', {}, counts[last]))); }
-    out.push(row(r, keyOf(r), source === 'discord' ? { time: clock(r.at), isNew: seen && r.at > seen } : { time: r.posted ? ago(r.posted) : '' }));
+    if (day(timeOf(r)) !== last) { last = day(timeOf(r)); out.push(h('h2', {}, last, h('span', {}, counts[last]))); }
+    out.push(row(r, keyOf(r), { time: byPosted && dateOnly(r) ? '' : clock(timeOf(r)), isNew: seen && r.at > seen }));
   }
-  if (source === 'all' && found.length) out.unshift(h('h2', {}, 'Newest first', h('span', {}, found.length)));
-  const loaded = (source === 'discord' ? feed.roles : open.roles).length;
   if (found.length && found.length <= limit) out.push(h('p', { className: 'empty' }, 'That\u2019s everything from the last 2 days.'));
-  if (!found.length) out.push(h('p', { className: 'empty' }, words ? 'Nothing from the last 2 days matches that.' : loaded ? 'Nothing new in the last 2 days.' : source === 'all' ? 'Checking every career board. The first time takes about a minute.' : 'Loading alerts\u2026'));
+  if (!found.length) out.push(h('p', { className: 'empty' }, words ? 'Nothing from the last 2 days matches that.' : feed.roles.length ? 'Nothing new in the last 2 days.' : 'Loading alerts\u2026'));
   box.replaceChildren(...out);
   box.scrollTop = top;
 }
-const loadOpen = attempt(async () => {
-  if (Date.now() - open.when < 60000 && open.roles.length) return;
-  open = Object.assign(await api('/api/browse'), { when: Date.now() });
-  if (tab === 'alerts' && source === 'all') { firstAlert(); listAlerts(); detail(); if (open.busy) setTimeout(() => { open.when = 0; if (source === 'all') loadOpen(); }, 5000); }
-});
 async function loadFeed() {
   const d = await api('/api/alerts?v=' + feed.v);
   const first = !feed.roles.length;
   if (d.roles) feed = d; else feed.synced = d.synced;
   if (first && !seen && feed.roles.length) { seen = feed.roles[0].at; localStorage.seen = seen; }
-  const fresh = recent(feed.roles).filter(r => r.at > seen).length;
+  const fresh = recent().filter(r => r.at > seen).length;
   $('#n-alerts').textContent = fresh || ''; $('#n-alerts').className = 'hot';
   $('#sync').textContent = feed.synced ? `Updated ${ago(feed.synced)}` : '';
   if (tab === 'alerts') { if (first) firstAlert(); listAlerts(); if (first) detail(); }
@@ -199,7 +203,7 @@ function pick(id) {
 async function detail(force) {
   const box = $('.detail');
   if (!box) return;
-  const role = tab === 'alerts' ? pool().find(r => keyOf(r) === picked) || linkedRole() : null;
+  const role = tab === 'alerts' ? recent().find(r => keyOf(r) === picked) || linkedRole() : null;
   const job = tab === 'alerts' ? role && jobFor(role.id) : jobs.find(j => j.id === picked);
   if (!job && !role) {
     if (picked && !jobs.length && !feed.roles.length) return;
@@ -242,7 +246,7 @@ function showRole(box, role, p) {
   box.replaceChildren(back(),
     heading(role),
     h('div', { className: 'acts' }, btn('Fill it in', () => take(role, true), 'main', 'F'), btn('Save for later', () => take(role, false), '', 'S'), posting((p && p.url) || role.url)),
-    facts(['Location', role.locations.join(' / ')], ['Sent to Discord', role.at && `${day(role.at)}, ${clock(role.at)}`], ['Posted', role.posted && ago(role.posted)], ['Apply on', p && siteName(p.host)]),
+    facts(['Location', role.locations.join(' / ')], ['Sent to Discord', role.at && `${day(role.at)}, ${clock(role.at)}`], ['Posted', role.posted && (dateOnly(role) ? day(postedAt(role)) : `${day(role.posted)}, ${clock(role.posted)}`)], ['Apply on', p && siteName(p.host)]),
     role === linked ? h('p', { className: 'status' }, `This link isn\u2019t in your Discord alerts yet. It goes to ${new URL(role.url).host}. Only add it if you opened it from Discord.`) : '',
     p && p.closed && h('p', { className: 'status error' }, 'This posting looks closed.') || '',
     !p ? h('p', { className: 'desc meta' }, 'Loading the posting\u2026') : p.description ? prose(p.description) : h('p', { className: 'desc meta' }, 'There\u2019s no preview for this site. Open the posting to read it.'));

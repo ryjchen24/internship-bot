@@ -98,7 +98,7 @@ def main() -> int:
             post_message(token, channel_id,
                          f"➕ Now checking {len(sources.load_boards())} career boards directly. "
                          f"{len(backlog)} matching internships were already open on the new ones; "
-                         "they're under All open roles on your dashboard instead of pinging one by one.")
+                         "they won't be posted one by one.")
         for listing in select_new(matches, seen):
             try:
                 post_message(token, channel_id, format_message(listing, mention))

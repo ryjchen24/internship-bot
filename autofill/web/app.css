@@ -23,8 +23,9 @@ main { flex: 1; min-height: 0; }
 .split { display: grid; grid-template-columns: clamp(320px, 31vw, 430px) minmax(0, 1fr); height: 100%; }
 .left { display: flex; flex-direction: column; min-height: 0; border-right: 1px solid var(--line); }
 .tools { padding: 18px 28px 16px; }
-.switch { display: grid; grid-template-columns: repeat(3, auto); margin-top: 10px; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; }
-.chip { font: inherit; font-size: 13px; font-weight: 500; border: 0; background: #fff; padding: 7px 6px; color: var(--grey); cursor: pointer; transition: color var(--ease); }
+.switches { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 10px; margin-top: 10px; }
+.switch { display: flex; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; }
+.chip { font: inherit; font-size: 13px; font-weight: 500; border: 0; background: #fff; padding: 7px 12px; color: var(--grey); cursor: pointer; transition: color var(--ease); }
 .chip + .chip { border-left: 1px solid var(--line); }
 .chip:hover { color: var(--ink); }
 .chip[aria-pressed=true] { background: var(--ink); color: #fff; }

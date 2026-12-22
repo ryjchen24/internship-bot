@@ -240,6 +240,37 @@ def _get_board_json(url: str):
     return resp.json()
 
 
+def ashby_page(path: str) -> dict:
+    """The data inside a public jobs.ashbyhq.com page, for the few companies
+    (Whatnot) that turn off Ashby's posting API. {} if the page is gone."""
+    resp = requests.get(f"https://jobs.ashbyhq.com/{path}", timeout=FETCH_TIMEOUT)
+    if resp.status_code == 404:
+        return {}
+    resp.raise_for_status()
+    start = re.search(r"window\.__appData\s*=\s*", resp.text)
+    if not start:
+        raise ValueError("no data in the Ashby page")
+    return json.JSONDecoder().raw_decode(resp.text, start.end())[0]
+
+
+def _ashby_board(slug: str) -> dict:
+    """The posting API's {"jobs": [...]}, or the same read from the board's page."""
+    path = quote(slug)
+    try:
+        return _get_board_json(f"https://api.ashbyhq.com/posting-api/job-board/{path}")
+    except requests.HTTPError as exc:
+        if exc.response is None or exc.response.status_code != 404:
+            raise
+        board = ashby_page(path).get("jobBoard")
+        if not board:
+            raise
+    return {"jobs": [{
+        "title": j["title"], "jobUrl": f"https://jobs.ashbyhq.com/{path}/{j['id']}",
+        "location": j.get("locationName") or "",
+        "secondaryLocations": [{"location": s.get("locationName") or ""} for s in j.get("secondaryLocations") or []],
+    } for j in board["jobPostings"]]}
+
+
 def _fetch_board(cfg: dict) -> list[dict] | None:
     """Intern/co-op postings on one board, or None if the board is down."""
     company, ats, slug = cfg["company"], cfg["ats"], cfg["slug"]
@@ -264,7 +295,7 @@ def _fetch_board(cfg: dict) -> list[dict] | None:
                         [(p.get("categories") or {}).get("location", "")],
                         p.get("createdAt"), ats, board))
         elif ats == "ashby":
-            data = _get_board_json(f"https://api.ashbyhq.com/posting-api/job-board/{path}")
+            data = _ashby_board(slug)
             for j in data.get("jobs", []):
                 if INTERN_TITLE.search(j.get("title", "")):
                     locs = [j.get("location", "")] + [
@@ -275,6 +306,11 @@ def _fetch_board(cfg: dict) -> list[dict] | None:
     except (requests.RequestException, ValueError, KeyError) as exc:
         log.warning("Direct board %s failed: %s", board, exc)
         return None
+    if cfg.get("software_titles"):  # generic titles known to be software here
+        generic = re.compile(cfg["software_titles"], re.IGNORECASE)
+        for l in out:
+            if generic.search(l["title"].strip()):
+                l["category"] = "Software"
     return [l for l in out if l["url"]]
 
 

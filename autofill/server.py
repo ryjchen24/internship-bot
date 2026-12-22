@@ -5,7 +5,6 @@ signed-in browser, every request must carry a known Host (stops DNS rebinding)
 and every change must carry a custom header other websites can't send."""
 
 import asyncio
-import json
 import logging
 import re
 import sys
@@ -16,7 +15,6 @@ from urllib.parse import urlencode, urlparse
 from aiohttp import web
 from yarl import URL
 
-import bot
 import sources
 
 from . import alerts, answers, config, llm, postings, profile as profile_mod
@@ -25,10 +23,9 @@ from .store import Store, job_id
 
 log = logging.getLogger("server")
 WEB = Path(__file__).parent / "web"
-BROWSE_MAX_AGE = 20 * 60
 FEED_MAX_AGE = 60
 UNDO_SECONDS = 10
-STORE, ENGINE, BROWSE, TASKS, FEED, PREVIEWS = (web.AppKey(n, object) for n in ("store", "engine", "browse", "tasks", "feed", "previews"))
+STORE, ENGINE, TASKS, FEED, PREVIEWS = (web.AppKey(n, object) for n in ("store", "engine", "tasks", "feed", "previews"))
 
 CSP = ("default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; "
        "base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
@@ -213,7 +210,7 @@ async def forget(request):
     return web.json_response({"ok": True})
 
 
-# ------------------------------------------------------------ alerts, browse
+# -------------------------------------------------------------------- alerts
 
 async def refresh_feed(app) -> None:
     await asyncio.to_thread(app[FEED].refresh)
@@ -242,40 +239,6 @@ async def preview(request):
             cache.clear()
         cache[url] = {"url": real, "host": urlparse(real).netloc, "description": tidy(d.get("description")), "closed": bool(d.get("closed"))}
     return web.json_response(cache[url])
-
-
-def _live_roles() -> list[dict]:
-    """Every currently open role that would earn a star in Discord."""
-    roles = []
-    for m in bot.find_matches(sources.fetch_all()):
-        if m["is_target"]:
-            roles.append({"id": job_id(m["url"]), "company": m["company"], "title": m["title"], "url": m["url"], "locations": m["locations"][:6],
-                          "posted": m["date_posted"] or 0, "direct": bool(m.get("board"))})
-    return sorted(roles, key=lambda r: -r["posted"])
-
-
-async def refresh_browse(app) -> None:
-    cache = app[BROWSE]
-    if cache.get("busy"):
-        return
-    cache["busy"] = True
-    try:
-        roles = await asyncio.to_thread(_live_roles)
-        if roles:
-            cache.update(roles=roles, at=time.time())
-            config.BROWSE_CACHE.write_text(json.dumps({"roles": roles, "at": cache["at"]}), "utf-8")
-    except Exception:
-        log.exception("Browse refresh failed")
-    finally:
-        cache["busy"] = False
-
-
-async def browse(request):
-    cache = request.app[BROWSE]
-    if time.time() - cache.get("at", 0) > BROWSE_MAX_AGE:
-        background(request.app, refresh_browse(request.app))
-    return web.json_response({"at": cache.get("at", 0), "busy": cache.get("busy", False) or not cache.get("at"),
-                              "roles": [{"id": job_id(r["url"])} | r for r in cache.get("roles", [])]})
 
 
 async def add(request):
@@ -323,8 +286,6 @@ async def on_start(app) -> None:
     app[STORE].purge()
     background(app, watch_submissions(app))
     background(app, check_claude(app))
-    if time.time() - app[BROWSE].get("at", 0) > BROWSE_MAX_AGE:
-        background(app, refresh_browse(app))
 
 
 def make_app() -> web.Application:
@@ -335,10 +296,6 @@ def make_app() -> web.Application:
     app[PREVIEWS] = {}
     app[STORE] = Store()
     app[ENGINE] = Engine(app[STORE])
-    try:
-        app[BROWSE] = json.loads(config.BROWSE_CACHE.read_text("utf-8"))
-    except (OSError, ValueError):
-        app[BROWSE] = {}
     app.add_routes([
         web.get("/", static("index.html", "text/html")),
         web.get("/app.js", static("app.js", "text/javascript")),
@@ -356,7 +313,6 @@ def make_app() -> web.Application:
         web.post("/api/forget", forget),
         web.get("/api/alerts", get_alerts),
         web.get("/api/preview", preview),
-        web.get("/api/browse", browse),
         web.post("/api/add", add),
     ])
     return app

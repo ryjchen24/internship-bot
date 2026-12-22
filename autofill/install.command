@@ -35,7 +35,7 @@ mkdir -p "$DIR" "$HOME/Library/LaunchAgents"; chmod 700 "$DIR"
 
 # Build the new copy first, so a failure here leaves the running one alone.
 NEW="$DIR/app.new"; rm -rf "$NEW"; mkdir -p "$NEW/autofill/web"
-cp "$SRC"/{bot,filters,sources,state}.py "$SRC/direct_boards.json" "$NEW/"
+cp "$SRC"/{filters,sources}.py "$SRC/direct_boards.json" "$NEW/"
 for f in "$SRC"/autofill/*.py "$SRC"/autofill/forms.js; do
   case "$f" in *" 2."*) ;; *) cp "$f" "$NEW/autofill/";; esac  # skip iCloud duplicates
 done

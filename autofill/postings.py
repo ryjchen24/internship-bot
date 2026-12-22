@@ -7,7 +7,7 @@ import html
 import logging
 import re
 from html.parser import HTMLParser
-from urllib.parse import parse_qs, quote, urlparse
+from urllib.parse import parse_qs, quote, unquote, urlparse
 
 import requests
 
@@ -94,9 +94,9 @@ def company_from(url: str) -> str:
     info, host = parse(url), urlparse(url).netloc.lower().split(":")[0]
     if info.get("slug"):
         for b in sources.load_boards():
-            if b["ats"] == info["ats"] and b["slug"].lower() == info["slug"].lower():
+            if b["ats"] == info["ats"] and b["slug"].lower() == unquote(info["slug"]).lower():
                 return b["company"]
-        name = info["slug"]
+        name = unquote(info["slug"])
     elif info["ats"] == "workday":
         name = host.split(".")[0] if _host_is(host, "myworkdayjobs.com") else ""
     else:
@@ -121,12 +121,17 @@ def details(url: str, company: str = "") -> dict:
                             "description": to_text(d.get("content") or "")}
             return {"closed": True} if info["slug"] else {}
         if info["ats"] == "ashby":
-            d = _json(f"https://api.ashbyhq.com/posting-api/job-board/{quote(info['slug'])}")
+            d = _json(f"https://api.ashbyhq.com/posting-api/job-board/{quote(unquote(info['slug']))}")
             for j in (d or {}).get("jobs", []):
                 if j.get("id", "").lower() == info["job"]:
                     return {"title": j.get("title"),
                             "locations": [j.get("location") or ""] + [s.get("location", "") for s in j.get("secondaryLocations") or []],
                             "description": j.get("descriptionPlain") or to_text(j.get("descriptionHtml") or "")}
+            if d is None:  # this company turned the API off; its public page still works
+                j = sources.ashby_page(f"{quote(unquote(info['slug']))}/{info['job']}").get("posting")
+                if j:
+                    return {"title": j.get("title"), "locations": [j.get("locationName") or "", *(j.get("secondaryLocationNames") or [])],
+                            "description": to_text(j.get("descriptionHtml") or "")}
             return {}  # unlisted postings are missing here but can still be open
         if info["ats"] == "lever":
             api = "api.eu.lever.co" if ".eu." in urlparse(url).netloc else "api.lever.co"

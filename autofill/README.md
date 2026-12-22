@@ -26,11 +26,12 @@ Needs Google Chrome and Claude Code signed in (`claude`).
 newest at the top, with new ones appearing within about 5 minutes of Discord.
 (Discord itself puts the newest at the bottom.) The bot reads the list back from
 the channel after every check, so the two can't drift apart.
-The lists show today, yesterday and the day before. Older alerts are hidden, but
+The list shows today, yesterday and the day before. Older alerts are hidden, but
 all of them are kept in `alerts.jsonl`.
-Click one to read it, then **Fill it in** or **Save for later**. "All open roles"
-is a separate, longer list of everything open at the companies the bot checks.
-You can also paste any job link into the search box, or press
+**All** or **Starred** picks which alerts you see. **Sent** or **Posted** sorts them
+by when they reached Discord or by when the job was posted. A job with no time next
+to it only came with a date.
+Click one to read it, then **Fill it in** or **Save for later**. You can also paste any job link into the search box, or press
 **Review & autofill** on a Discord alert. That only shows the job: it joins your
 queue when you press **Fill it in** or **Save for later**.
 

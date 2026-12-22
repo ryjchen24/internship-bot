@@ -3,7 +3,7 @@
 Watches two community-maintained internship trackers and posts to a Discord
 channel whenever a new **CS/software**, **undergrad-eligible** internship
 appears — any company. Listings from the ~150 watchlist companies in
-`filters.py`, and US software roles at the ~600 companies in
+`filters.py`, and US software roles at the ~700 companies in
 `direct_boards.json`, are starred (⭐) and ping you with an @mention; everything
 else posts without a ping.
 
@@ -14,7 +14,7 @@ Mac that fills in the application for you to check and submit. See
 **Sources**
 - [SimplifyJobs/Summer2027-Internships](https://github.com/SimplifyJobs/Summer2027-Internships) (rich schema: category + degrees fields)
 - [vanshb03/Summer2027-Internships](https://github.com/vanshb03/Summer2027-Internships) (leaner schema: CS relevance and degree level inferred from the title)
-- **Direct career boards** — `direct_boards.json` lists 628 public
+- **Direct career boards** — `direct_boards.json` lists 701 public
   Greenhouse/Lever/Ashby boards, polled every check, so postings
   are caught straight from the company site without waiting for the community
   trackers. Companies on custom/Workday career sites remain tracker-covered.
@@ -23,7 +23,9 @@ The same job from several sources is alerted once, matched by its job ID (or by
 its link without tracking parameters), and the alert shows where it was found.
 
 To add a board, append `{"company", "ats", "slug"}` to `direct_boards.json`. Its
-open roles are recorded quietly, so only new postings alert.
+open roles are recorded quietly, so only new postings alert. If a company gives its
+software internships unusual titles, add `"software_titles"` with a pattern for it
+(see InterSystems).
 
 ## Setup
 

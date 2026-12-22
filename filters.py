@@ -107,7 +107,8 @@ SOFTWARE_TITLE_PATTERN = re.compile(
     r"data|research(?:er)?|quant\w*|trad(?:er|ing)|infrastructure|platform|security|"
     r"devops|sre|cloud|mobile|ios|android|embedded|firmware|autonomy|perception|"
     r"robotics|forward deployed|product engineer\w*|engineering intern(?:ship)?|"
-    r"engineer intern(?:ship)?|intern,? engineering|compiler|kernel|inference|gpu)\b",
+    r"engineer(?:,| -)? intern(?:ship)?|intern,? engineering|compiler|kernel|inference|gpu|"
+    r"member of technical staff|applied scien\w*|technology intern(?:ship)?)\b",
     re.IGNORECASE,
 )
 NON_SOFTWARE_TITLE_PATTERN = re.compile(
