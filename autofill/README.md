@@ -80,13 +80,18 @@ and press **Keep filling**.
 or create the account in the tab that opens, let Chrome save the password, and
 filling carries on by itself. It stops at the Review page.
 
+**"How did you hear about us?"** is answered with the company's careers page, or a
+job board if that isn't a choice, or else "Other".
+
 ## What it leaves for you
 
 - Anything not covered by your profile, resume or remembered answers
 - Social security numbers, bank details, passwords and similar: always
 - "I certify" and terms boxes, unless you turn that on in Profile
 - Salary, criminal history, relatives at the company, and similar questions,
-  until you answer once with **Remember** ticked
+  until you answer them once under **Background**, **Preferences** or **Work
+  eligibility** in Profile
+- Statements that you didn't use AI, and signatures unless you turn those on
 - Any answer that would claim a citizenship or visa status you haven't entered
 - Cover letters and essays when the company says not to use AI
 - CAPTCHAs

@@ -170,5 +170,78 @@ class ServerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(r.status, 400)
 
 
+
+class CommonQuestions(unittest.IsolatedAsyncioTestCase):
+    """The questions Workday forms repeat, answered from Profile."""
+
+    def setUp(self):
+        config.ensure_home()
+        config.PROFILE_FILE.unlink(missing_ok=True)
+        self.addCleanup(config.PROFILE_FILE.unlink, missing_ok=True)
+
+    async def ask(self, label, options=(), kind="radio", **profile):
+        """(values, note, what the model was told) for one question."""
+        profile_mod.save({"first_name": "Test", "last_name": "Person"} | profile)
+        seen = []
+
+        async def model(system, prompt, schema, effort="low"):
+            seen.extend(json.loads(prompt.split("<questions>\n")[1].split("\n</questions>")[0]))
+            return {"answers": []}, 0
+        f = {"uid": "f1", "kind": kind, "label": label, "name": "", "required": True, "value": "", "options": list(options)}
+        with mock.patch.object(llm, "ask", model):
+            out, _ = await answers.decide([f], {"company": "Acme", "title": "SWE Intern"}, {}, {}, "")
+        return out["f1"]["values"], out["f1"]["note"], seen
+
+    async def test_criminal_history(self):
+        q = "Have you ever been convicted of a felony? (A record will not necessarily disqualify you.)"
+        self.assertEqual(await self.ask(q, ["Yes", "No"], criminal="No"), (["No"], "", []))
+        values, note, _ = await self.ask(q, ["Yes", "No"], criminal="")
+        self.assertEqual(values, [])
+        self.assertIn("Ever convicted", note)
+        # Reversed wording, and agreeing to a check, must not get a blind No.
+        for q in ("Can you confirm you have not been convicted of a crime?", "Have you never been convicted of a felony?"):
+            values, _, seen = await self.ask(q, ["Yes", "No"], criminal="No")
+            self.assertEqual((values, seen[0]["their_answer"]), ([], "Ever convicted of a crime or felony?: No"))
+        _, _, seen = await self.ask("Do you consent to a criminal background check?", ["Yes", "No"], criminal="No", background_check="Yes")
+        self.assertEqual(seen[0]["their_answer"], "OK with background and reference checks?: Yes")
+
+    async def test_certify_is_ticked_unless_it_is_about_ai(self):
+        long = "I certify that everything here is true. " + "A criminal record, race or pay history will be handled fairly. " * 4
+        for q in ("I certify that my answers are true", long):
+            self.assertEqual((await self.ask(q, kind="checkbox", accept_terms=True))[0], ["Yes"])
+        for q in ("I certify that I did not use AI to write this", "I understand the use of artificial intelligence (AI) is not permitted"):
+            self.assertEqual((await self.ask(q, kind="checkbox", accept_terms=True))[0], [])
+        self.assertEqual((await self.ask("Signature", kind="text", accept_terms=True))[0], [])
+        self.assertEqual((await self.ask("Signature", kind="text", sign_name=True))[0], ["Test Person"])
+
+    async def test_heard_from_is_the_company_then_a_job_board(self):
+        q = "How Did You Hear About Us?"
+        for options, want in ((["LinkedIn", "Career Fair", "Job Board", "Company Website"], "Company Website"),
+                              (["Job Board", "Acme Careers"], "Acme Careers"), (["University Careers Portal", "Indeed", "Job Board"], "Job Board"),
+                              (["Employee Referral", "LinkedIn", "Other"], "Other")):
+            self.assertEqual((await self.ask(q, options))[0], [want])
+        self.assertEqual((await self.ask(q, ["LinkedIn", "Event"]))[0], [])
+        self.assertEqual((await self.ask(q, kind="text"))[0], ["Acme careers page"])
+        self.assertNotIn("Acme careers page", (await self.ask("If you picked Referral for how did you hear, who?", kind="text"))[0])
+
+    async def test_topics_go_to_the_right_answer(self):
+        for q, key in (("Are you able to perform the essential functions of the job, with or without accommodation?", "essential_functions"),
+                       ("Are you limited in your job duties by any restrictive covenants?", "noncompete"),
+                       ("Do you have relatives who work for our company?", "relatives"), ("Are you a government official?", "government"),
+                       ("Are you able to obtain a security clearance?", "clearance_eligible"), ("Do you currently hold a security clearance?", "clearance"),
+                       ("Can we contact your current employer?", "contact_employer"), ("What is your notice period?", "notice"),
+                       ("What is your desired salary?", "pay"), ("Are you a U.S. Person under ITAR?", "us_person")):
+            values, note, _ = await self.ask(q, ["Yes", "No"])
+            self.assertEqual(values, [])
+            self.assertIn(profile_mod.LABELS[key], note, q)
+
+    async def test_todays_date(self):
+        import datetime
+        today = datetime.date.today()
+        self.assertEqual((await self.ask("Date", kind="text"))[0], [today.strftime("%m/%d/%Y")])
+        self.assertEqual((await self.ask("Date \u2014 Year", kind="text"))[0], [str(today.year)])
+        self.assertEqual((await self.ask("Date of birth", kind="text"))[0], [])
+
+
 if __name__ == "__main__":
     unittest.main()

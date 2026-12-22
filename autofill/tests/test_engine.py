@@ -202,7 +202,8 @@ class EngineTests(unittest.IsolatedAsyncioTestCase):
         with mock.patch.object(self.engine, "_is_workday", mock.AsyncMock(return_value=True)):
             job = await self.run_job("/wdresume")
         self.assertEqual((job["status"], job["message"]), ("ready", "On the Review page. Check it and submit"))
-        self.assertEqual([(f["section"], f["state"]) for f in job["fields"]], [("Autofill with Resume", "filled"), ("My Experience", "filled")])
+        self.assertEqual([(f["section"], f["state"]) for f in job["fields"]], [("Autofill with Resume", "filled"), ("My Experience", "filled"), ("My Experience", "filled")])
+        self.assertEqual(await self.engine.pages[job["id"]].evaluate("window.source"), "Acme Careers Website")
         self.assertEqual(await self.engine.pages[job["id"]].evaluate("window.size"), len(RESUME))
 
     async def test_workday_steps_to_review_and_stops(self):

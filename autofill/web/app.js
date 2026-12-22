@@ -364,7 +364,14 @@ async function drawProfile() {
   inputs.cover_letter = h('select', {}, [['when_offered', 'Whenever a form has a spot for one'], ['when_required', 'Only when required'], ['never', 'Never']]
     .map(([v, t]) => h('option', { value: v, selected: p.values.cover_letter === v }, t)));
   const terms = h('input', { type: 'checkbox', checked: p.values.accept_terms });
-  const save = () => api('/api/profile', Object.fromEntries([...Object.entries(inputs).map(([k, el]) => [k, el.value]), ['accept_terms', terms.checked]]));
+  const sign = h('input', { type: 'checkbox', checked: p.values.sign_name });
+  const save = () => api('/api/profile', Object.fromEntries([...Object.entries(inputs).map(([k, el]) => [k, el.value]), ['accept_terms', terms.checked], ['sign_name', sign.checked]]));
+  const WHY = {
+    'Voluntary questions': 'Used only when a form asks. Write "Decline to answer" to always decline.',
+    'Background': 'Asked on most Workday forms. Answer once and they\u2019re filled from then on.',
+    'Preferences': 'For "How did you hear about us?", it picks the company\u2019s careers page, or a job board if that isn\u2019t a choice.' };
+  const left = g => p.fields.filter(f => f.group === g && !p.values[f.key]).length;
+  const why = g => [WHY[g], left(g) && `${left(g)} blank, so ${left(g) === 1 ? 'that one is' : 'those are'} left for you on each form.`].filter(Boolean).join(' ');
   const file = h('input', { type: 'file', accept: '.pdf,.doc,.docx', hidden: true, onchange: attempt(async () => {
     const f = new FormData(); f.append('file', file.files[0]);
     await save(); await api('/api/resume', f); toast('Resume saved'); drawProfile(); tick();
@@ -391,11 +398,12 @@ async function drawProfile() {
     h('h2', {}, 'Profile'), h('p', { className: 'sub' }, 'Forms are filled in from what you put here. It\u2019s saved only on this Mac.'),
     set('Resume', 'Attached to every application.', p.resume && h('p', { className: 'file' }, p.resume),
       h('div', { className: 'acts' }, file, h('button', { className: p.resume ? 'btn' : 'btn main', onclick: () => file.click() }, p.resume ? 'Replace' : 'Upload resume'), p.resume && scan)),
-    groups.map(g => set(g, g === 'Voluntary questions' && 'Used only when a form asks. Write "Decline to answer" to always decline.', h('div', { className: 'grid' }, p.fields.filter(f => f.group === g).map(one)))),
+    groups.map(g => set(g, why(g), h('div', { className: 'grid' }, p.fields.filter(f => f.group === g).map(one)))),
     set('Written answers', 'You approve every draft before it\u2019s sent.', h('div', { className: 'stack' },
       h('label', {}, 'Notes for drafts: what you like working on, projects you would mention, how you want to sound', inputs.about),
       h('label', {}, 'Draft a cover letter', inputs.cover_letter),
-      h('label', { className: 'tick' }, terms, h('span', {}, 'Accept privacy, terms and "I certify" statements for me. Off means those are left for you to read. You are still the one who submits.')))),
+      h('label', { className: 'tick' }, terms, h('span', {}, 'Accept privacy, terms and "I certify" statements for me. Off means those are left for you to read. You are still the one who submits.')),
+      h('label', { className: 'tick' }, sign, h('span', {}, 'Type my name where a form asks for a signature.')))),
     browser,
     set('Sign-ins', 'Greenhouse, Ashby and Lever need no account. Each company\u2019s Workday has its own: sign in once, let Chrome save the password, and it stays signed in.',
       !p.chrome.on && h('div', { className: 'acts' }, btn('Open the autofill browser', () => api('/api/browser', {})))),

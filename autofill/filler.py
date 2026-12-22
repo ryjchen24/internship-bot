@@ -9,7 +9,7 @@ from pathlib import Path
 
 from playwright.async_api import Error as PWError, Frame, Locator, Page
 
-from .policy import match_option
+from .policy import match_option, pick_source
 
 FORMS_JS = (Path(__file__).parent / "forms.js").read_text("utf-8")
 SKIP_FRAMES = re.compile(r"captcha|google\.com|gstatic|doubleclick|facebook|intercom|stripe\.com|hotjar", re.I)
@@ -221,7 +221,8 @@ async def _pick(page: Page, loc: Locator, field: dict, values: list[str]) -> tup
                 await page.wait_for_timeout(200)
                 opts = await _visible_options(loc)
                 texts = await _texts(opts)
-                chosen = match_option(value, texts, strict=query is None)
+                chosen = pick_source(texts) if field.get("category") == "source" else None
+                chosen = chosen or match_option(value, texts, strict=query is None)
                 if chosen:
                     break
                 if query is None and opts:
@@ -229,6 +230,9 @@ async def _pick(page: Page, loc: Locator, field: dict, values: list[str]) -> tup
             if chosen:
                 await opts[texts.index(chosen)].click(timeout=3000)
                 await page.wait_for_timeout(120)
+                if not await _drill_down(page, loc, field, value, texts):
+                    await _close(page, loc)
+                    return False, f"{chosen[:60]!r} opened more choices and none clearly fit"
                 break
             if query is not None:
                 await loc.fill("", timeout=3000)
@@ -236,6 +240,32 @@ async def _pick(page: Page, loc: Locator, field: dict, values: list[str]) -> tup
         if not chosen:
             return False, f"Couldn't find {value[:60]!r} in the list"
     return True, ""
+
+
+async def _drill_down(page: Page, loc: Locator, field: dict, value: str, before: list[str]) -> bool:
+    """Workday sorts some lists into folders: picking "Career Site" may open
+    another list. Keep choosing until something is actually selected."""
+    if not field.get("enter"):
+        return True
+    for _ in range(3):
+        texts, opts = before, []
+        for _ in range(10):
+            if await loc.evaluate("e => !!e.closest('[data-automation-id=multiSelectContainer]')?.querySelector('[data-automation-id=selectedItem]')"):
+                return True
+            opts = await _visible_options(loc)
+            texts = await _texts(opts)
+            if texts and texts != before:
+                break
+            await page.wait_for_timeout(200)
+        if not texts or texts == before:
+            return not opts  # the list closed, so the pick was taken
+        chosen = pick_source(texts) if field.get("category") == "source" else match_option(value, texts)
+        chosen = chosen or (texts[0] if len(texts) == 1 else None)
+        if not chosen:
+            return False
+        await opts[texts.index(chosen)].click(timeout=3000)
+        before = texts
+    return False
 
 
 def kind_is_list(field: dict) -> bool:

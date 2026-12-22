@@ -90,9 +90,17 @@ const drop=l=>`<div data-automation-id=attachments-FileUpload><div data-automati
   <div style="display:none"><input type=file data-automation-id=file-upload-input-ref multiple onchange=took(this)></div></div></div>`;
 function took(i){const n=i.files[0].name,size=i.files[0].size;i.value='';files.innerHTML='<div role=progressbar>Uploading '+n+'</div>';
   setTimeout(()=>{up=true;window.size=size;files.innerHTML=n+'<div data-automation-id=file-upload-successful>Successfully Uploaded!</div>'},1200)}
+// Workday's "How Did You Hear": folders that open into more choices.
+const SRC=`<div data-automation-id=formField-source><label data-automation-id=formLabel for=src>How Did You Hear About Us?<abbr title=required>*</abbr></label>
+  <div data-automation-id=multiSelectContainer><span id=pick></span><input id=src onclick="menu(0)" onkeydown="if(event.key==='Escape')shut()"></div></div>`;
+const T=[['Agency','Career Site','Job Board','Social Media'],['Employee Career Site','Acme Careers Website']];
+function shut(){document.querySelectorAll('[role=listbox]').forEach(x=>x.remove())}
+function menu(n){shut();const d=document.createElement('div');d.setAttribute('role','listbox');T[n].forEach(t=>{const o=document.createElement('div');
+  o.setAttribute('data-automation-id','promptOption');o.textContent=t;o.onclick=()=>{ if(!n)return setTimeout(()=>menu(1),300);
+  shut();window.source=t;pick.innerHTML='<div data-automation-id=selectedItem>'+t+'</div>'};d.append(o)});document.body.append(d)}
 const S=[()=>`<a data-automation-id=autofillWithResume role=button onclick=go() href=#>Autofill with Resume</a>`,
 ()=>bar(1,'Autofill with Resume')+drop('Upload a file')+next('Continue'),
-()=>bar(2,'My Experience')+drop('Upload a file (5MB max)<abbr title=required>*</abbr>')+next('Save and Continue'),
+()=>bar(2,'My Experience')+drop('Upload a file (5MB max)<abbr title=required>*</abbr>')+SRC+next('Save and Continue'),
 ()=>bar(3,'Review')+`<button type=button data-automation-id=pageFooterNextButton onclick="fetch('/submit',{method:'POST'})">Submit</button>`];
 function go(){ if(step&&!up){app.insertAdjacentHTML('beforeend','<div data-automation-id=errorBanner>Upload a file is required</div>');return}
   if(step===1){up=false} step++; const s=step; app.innerHTML=bar(step,['','Autofill with Resume','My Experience','Review'][step]);

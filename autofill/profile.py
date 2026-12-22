@@ -12,10 +12,13 @@ FIELDS = [
     ("preferred_name", "Preferred name (if different)", "Basics", None),
     ("email", "Email", "Basics", None),
     ("phone", "Phone", "Basics", None),
+    ("phone_type", "Phone type", "Basics", ["", "Mobile", "Home", "Work"]),
     ("address", "Street address", "Basics", None),
+    ("address2", "Apartment / unit", "Basics", None),
     ("city", "City", "Basics", None),
     ("state", "State", "Basics", None),
     ("zip", "ZIP code", "Basics", None),
+    ("county", "County", "Basics", None),
     ("country", "Country", "Basics", None),
     ("linkedin", "LinkedIn URL", "Links", None),
     ("github", "GitHub URL", "Links", None),
@@ -28,15 +31,44 @@ FIELDS = [
     ("education_start", "Started (month year)", "Education", None),
     ("graduation", "Expected graduation (month year)", "Education", None),
     ("class_year", "Current year (e.g. Sophomore)", "Education", None),
+    ("enrolled", "Currently enrolled in a degree program?", "Education", YES_NO),
+    ("returning", "Going back to school after the internship?", "Education", YES_NO),
+    ("education_done", "Highest education finished so far", "Education",
+     ["", "High school diploma or GED", "Some college", "Associate's degree", "Bachelor's degree", "Master's degree"]),
     ("us_authorized", "Legally authorized to work in the US?", "Work eligibility", YES_NO),
     ("needs_sponsorship", "Need visa sponsorship now or in the future?", "Work eligibility", YES_NO),
     ("citizenship", "Citizenship / visa status", "Work eligibility", None),
     ("over_18", "18 or older?", "Work eligibility", YES_NO),
+    ("us_person", "US person for export rules? (citizen, green card holder, refugee or asylee)", "Work eligibility", YES_NO),
+    ("restricted_country", "Citizen or resident of Cuba, Iran, North Korea or Syria?", "Work eligibility", YES_NO),
+    ("clearance", "Security clearance you hold now", "Work eligibility",
+     ["", "None", "Public Trust", "Confidential", "Secret", "Top Secret", "Top Secret/SCI"]),
+    ("clearance_eligible", "Able and willing to get a US security clearance?", "Work eligibility", YES_NO),
+    ("criminal", "Ever convicted of a crime or felony?", "Background", YES_NO),
+    ("background_check", "OK with background and reference checks?", "Background", YES_NO),
+    ("drug_test", "OK with a drug test?", "Background", YES_NO),
+    ("noncompete", "Under a non-compete or other contract that limits your work?", "Background", YES_NO),
+    ("relatives", "Relatives or close friends at companies you apply to?", "Background", YES_NO),
+    ("government", "You or close family a government official?", "Background", YES_NO),
+    ("conflict", "Any conflict of interest, such as an outside business?", "Background", YES_NO),
+    ("terminated", "Ever fired or asked to resign?", "Background", YES_NO),
+    ("essential_functions", "Able to do the job's essential duties, with or without accommodation?", "Background", YES_NO),
+    ("contact_employer", "May they contact your current employer?", "Background", YES_NO),
     ("relocate", "Willing to relocate?", "Preferences", YES_NO),
     ("onsite", "Willing to work on-site?", "Preferences", YES_NO),
-    ("available_from", "Available from", "Preferences", None),
-    ("available_until", "Available until", "Preferences", None),
-    ("heard_from", "Default for \"How did you hear about us?\"", "Preferences", None),
+    ("travel", "Willing to travel for work?", "Preferences", YES_NO),
+    ("transport", "Have reliable transportation?", "Preferences", YES_NO),
+    ("full_time", "Can work 40 hours a week during the internship?", "Preferences", YES_NO),
+    ("terms", "Terms you want (e.g. Summer 2027)", "Preferences", None),
+    ("available_from", "Available from (e.g. May 17, 2027)", "Preferences", None),
+    ("available_until", "Available until (e.g. August 20, 2027)", "Preferences", None),
+    ("weeks", "Weeks you can work (e.g. 12)", "Preferences", None),
+    ("notice", "Notice period for your current job (e.g. None)", "Preferences", None),
+    ("pay", "Desired hourly pay (e.g. 45)", "Preferences", None),
+    ("offers", "Any outstanding offers or deadlines?", "Preferences", YES_NO),
+    ("office_choices", "Preferred locations, best first", "Preferences", None),
+    ("languages", "Languages you speak, and how well", "Preferences", None),
+    ("heard_from", "\"How did you hear about us?\"", "Preferences", None),
     ("pronouns", "Pronouns", "Voluntary questions", None),
     ("gender", "Gender", "Voluntary questions", None),
     ("race", "Race / ethnicity", "Voluntary questions", None),
@@ -47,11 +79,15 @@ FIELDS = [
     ("disability", "Disability status", "Voluntary questions", None),
 ]
 KEYS = [f[0] for f in FIELDS]
+LABELS = {f[0]: f[1] for f in FIELDS}
 DEFAULTS = {
     "country": "United States",
+    "phone_type": "Mobile",
+    "heard_from": "Company careers page",  # else their job board
     "about": "",             # free text the drafts can draw on
     "cover_letter": "when_offered",  # when_offered | when_required | never
     "accept_terms": False,   # tick privacy/terms/certify boxes for me
+    "sign_name": False,      # type my name where a form wants a signature
 }
 
 
@@ -67,7 +103,7 @@ def load() -> dict:
 def save(updates: dict) -> dict:
     data = load()
     for k, v in updates.items():
-        if k == "accept_terms":
+        if k in ("accept_terms", "sign_name"):
             data[k] = bool(v)
         elif k in KEYS or k in DEFAULTS:
             data[k] = str(v).strip()

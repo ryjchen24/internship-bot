@@ -26,7 +26,47 @@ PERSONAL = _rx(r"criminal|convict|felony|misdemeanor|non-?compete|restrictive co
                r"clearance|export control|\bitar\b|\bear99?\b|u\.?s\.? person|related to (any|an|a)\b|relative|family member|"
                r"conflict of interest|government (official|employee)|debarred|"
                r"salary|compensation (expect|require)|desired (pay|compensation)|pay (rate|expectation|range)|hourly rate|rate of pay|"
-               r"terminated|dismissed|disciplinary|other offers?|competing offer|offer deadline")
+               r"terminated|dismissed|disciplinary|other offers?|competing offer|offer deadline|outstanding offers?|"
+               r"public official|politically exposed|background (check|screen|investigation)|drug (test|screen)|"
+               r"pleaded|been arrested|contractual (obligation|agreement)|non-?solicit|fired from|asked to resign|"
+               r"cuba\b.*iran|contact (your|any) (current|present|previous) employer|notice period")
+# Which profile answer settles each of those. First match wins.
+PERSONAL_KEYS = [
+    ("criminal", _rx(r"convict|felony|misdemeanor|pleaded|been arrested|criminal (history|record|offen|charge)")),
+    ("background_check", _rx(r"background (check|screen|investigation)")),
+    ("drug_test", _rx(r"drug (test|screen)")),
+    ("restricted_country", _rx(r"cuba\b.*iran")),
+    ("us_person", _rx(r"export control|\bitar\b|\bear99?\b|u\.?s\.? person")),
+    ("clearance_eligible", _rx(r"(obtain|eligible|able|get|willing|qualify)\b.*clearance")),
+    ("clearance", _rx(r"clearance")),
+    ("noncompete", _rx(r"non-?compete|non-?solicit|restrictive covenant|contractual (restriction|obligation|agreement)")),
+    ("government", _rx(r"government (official|employee)|public official|politically exposed")),
+    ("relatives", _rx(r"related to (any|an|a)\b|relative|family member")),
+    ("conflict", _rx(r"conflict of interest")),
+    ("contact_employer", _rx(r"contact (your|any) (current|present|previous) employer")),
+    ("notice", _rx(r"notice period")),
+    ("offers", _rx(r"other offers?|competing offer|offer deadline|outstanding offers?")),
+    ("pay", _rx(r"salary|compensation|\bpay\b|hourly rate|rate of pay")),
+    ("terminated", _rx(r"terminated|dismissed|disciplinary|fired from|asked to resign")),
+]
+ESSENTIAL = _rx(r"\bable to perform\b.{0,60}\b(functions?|duties|job)\b|perform the essential (functions|duties)")
+SOURCE = _rx(r"^(?!if\b).*how (did|have) you (first |originally |initially )?(hear|learn|find|discover|come across|become aware)|"
+             r"^(?!if\b).*where did you (first )?(hear|learn|find|see)|^hear about (us|this)|^((application|recruiting|recruitment|referral|candidate) )?source$")
+# The company's own site first, then a job board. Never a school, event or person.
+OWN_SITE = _rx(r"career'?s? ?-?(web)?(site|page|portal)|career'?s? (web ?site|web ?page)|careers$|(company|corporate|employer|our|official)\b.{0,25}(web ?site|web ?page|site|page|careers?)|"
+               r"jobs? (page|web ?site)|^(the )?(web ?site|careers?)$|\.com$|\bweb ?site$")
+JOB_BOARD = _rx(r"job ?-?(board|site|posting|search)|online (posting|ad)|^(internet|online)( search)?$")
+NOT_SOURCE = _rx(r"universit|college|campus|school|fair|event|referr|friend|family|agency|internal|employee|current|social|"
+                 r"linkedin|indeed|glassdoor|handshake|built ?in|monster|ziprecruiter|dice|google|facebook|instagram|twitter")
+# "I certify..." in a form's own words, whatever topics it goes on to mention.
+STATEMENT = _rx(r"^\W*(acknowledge?ment|agreement|certification|attestation)\b|^\W*(i (hereby |also |have )?(certify|attest|acknowledge|agree|consent|confirm|declare|understand|read)|"
+                r"by (checking|selecting|clicking|submitting|signing|typing))")
+# Ticking this one could be untrue, since the answers may be drafted by Claude.
+NOT_AI = _rx(r"\b(not|without|never|no)\b[^.?!]{0,90}\b(ai|a\.i\.|artificial intelligence|chat ?gpt|claude|llms?|generative)\b|"
+             r"\b(ai|artificial intelligence|chat ?gpt|generative|llms?)\b[^.?!]{0,120}\b(not (be )?(permitted|allowed|used)|prohibit|disqualif)|"
+             r"\bmy own (original )?(work|words)\b")
+SIGNATURE = _rx(r"\bsignature\b|sign(ed)? (here|by)|typ(e|ing) (your|my) (full |legal )*name")
+TODAY = _rx(r"^(today.?s |current |signature )?date( signed| of signature)?( \u2014 (month|day|year))?$")
 ELIGIBILITY = _rx(r"authori[sz]ed to work|work authori[sz]ation|legally (authori|eligible|permitted|able|entitled)|right to work|"
                   r"eligible to work|sponsor|visa\b|work permit|\bcpt\b|\bopt\b|citizen|immigration|foreign national")
 DEMOGRAPHIC = [
@@ -77,12 +117,20 @@ def classify(field: dict) -> tuple[str, str | None]:
         return "blocked", None
     if field["kind"] == "checkbox" and DECLINE.search(label):
         return "opt_in", None  # "I decline to answer these": your call
+    if SOURCE.search(label):
+        return "source", None
+    if field["kind"] == "text" and TODAY.search(label):
+        return "today", None
+    if STATEMENT.search(label) and len(label) > 160 and not STATUS_CLAIM.search(label):
+        return "attest", None  # it may mention convictions, pay or race, but it's still a statement
+    if ESSENTIAL.search(label):  # often adds "with or without accommodation"
+        return "personal", "essential_functions"
     for key, rx in DEMOGRAPHIC:
         # A long consent paragraph that mentions "race" is still a consent.
         if rx.search(label) and not (len(label) > 160 and ATTEST.search(label)):
             return "demographic", key
     if PERSONAL.search(label):
-        return "personal", None
+        return "personal", next((key for key, rx in PERSONAL_KEYS if rx.search(label)), None)
     if ELIGIBILITY.search(label):
         return "eligibility", None
     if OPT_IN.search(label):  # before ATTEST: "I agree to receive text messages"
@@ -106,6 +154,18 @@ def classify(field: dict) -> tuple[str, str | None]:
 STATUS_CLAIM = _rx(r"\bvisa|citizen|permanent resident|green card|\bnational\b|asylee|refugee|\b(h-?1b|f-?1|j-?1|opt|cpt|tn|ead)\b")
 DECLINE = _rx(r"decline|prefer not|rather not|(do not|don.?t) (wish|want)|not to (say|answer|disclose|specify|self)|choose not")
 AGREE = _rx(r"^(yes|i (hereby )?(agree|accept|acknowledge|certify|consent|confirm|understand|have read)|agree|accept|acknowledged?|confirm(ed)?|i do)\b")
+
+
+def pick_source(options: list[str], company: str = "") -> str | None:
+    """The choice that says you found the job on the company's own site, or
+    failing that a job board, or else "Other"."""
+    named = re.compile(rf"^{re.escape(company)}\b.*(site|page|careers?|jobs)", re.I) if company else None
+    fair = [o for o in options if not NOT_SOURCE.search(o)]
+    for test in ((lambda o: named and named.search(o)), OWN_SITE.search, JOB_BOARD.search, re.compile("^other\\b", re.I).search):
+        for o in fair:
+            if test(o.strip()):
+                return o
+    return None
 
 
 def _norm(s: str) -> str:
