@@ -15,7 +15,7 @@ os.environ.setdefault("AUTOFILL_HOME", tempfile.mkdtemp(prefix="autofill-test-")
 
 from aiohttp.test_utils import TestClient, TestServer  # noqa: E402
 
-from autofill import alerts, answers, config, llm, postings, profile as profile_mod, server  # noqa: E402
+from autofill import alerts, answers, config, llm, own_chrome, postings, profile as profile_mod, server  # noqa: E402
 from autofill.store import job_id  # noqa: E402
 
 H = {"Host": f"localhost:{config.PORT}"}
@@ -36,6 +36,23 @@ class ServerTests(unittest.IsolatedAsyncioTestCase):
     async def asyncTearDown(self):
         await self.client.close()
         self.app[server.STORE].db.close()
+
+    async def test_connecting_your_own_chrome(self):
+        connect = lambda body, headers=W: self.client.post("/api/chrome", headers=headers, json=body)  # noqa: E731
+        self.assertEqual((await connect({"token": "abcdef12345"}, H)).status, 403, "other sites can't change it")
+        engine = self.app[server.ENGINE]
+        with mock.patch.object(own_chrome, "find_profile", return_value="Profile 8"), mock.patch.object(engine, "try_own") as trial:
+            self.assertEqual((await connect({"token": "not a token"})).status, 400)
+            trial.side_effect = server.Stop("error", "no")
+            self.assertEqual((await connect({"token": "abcdef12345"})).status, 502)
+            self.assertIsNone(own_chrome.load(), "a token that doesn't work isn't kept")
+            trial.side_effect = None
+            self.assertEqual((await connect({"token": "abcdef12345"})).status, 200)
+            page = await (await self.client.get("/api/profile", headers=H)).text()
+            self.assertTrue(json.loads(page)["chrome"]["on"])
+            self.assertNotIn("abcdef12345", page, "the token never comes back out")
+            self.assertEqual((await connect({"token": ""})).status, 200)
+        self.assertIsNone(own_chrome.load())
 
     async def test_other_sites_cannot_read_or_act(self):
         self.assertEqual((await self.client.get("/api/profile", headers={"Host": "evil.com:8765"})).status, 403)

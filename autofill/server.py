@@ -17,7 +17,7 @@ from yarl import URL
 
 import sources
 
-from . import alerts, answers, config, llm, postings, profile as profile_mod
+from . import alerts, answers, config, llm, own_chrome, postings, profile as profile_mod
 from .engine import Engine, Stop
 from .store import Store, job_id
 
@@ -113,7 +113,7 @@ async def get_job(request):
     return web.json_response(summary(job) | {
         "description": job.get("description", ""), "closed": job.get("closed", False), "looked_up": job.get("looked_up", False),
         "fields": job.get("fields") or [], "cost": job.get("cost") or 0,
-        "tab_open": bool((p := request.app[ENGINE].pages.get(job["id"])) and not p.is_closed())})
+        "tab_open": request.app[ENGINE].tab_open(job["id"])})
 
 
 async def act(request):
@@ -138,7 +138,11 @@ async def act(request):
     elif action == "reopen":
         store.set(jid, status="opened", message="")
     elif action == "show":
-        if not await engine.show(jid):
+        try:
+            shown = await engine.show(jid)
+        except Stop as s:
+            return web.json_response({"error": s.message}, status=502)
+        if not shown:
             return web.json_response({"error": "That tab was closed. Press Fill again to reopen it"}, status=409)
     else:
         raise web.HTTPNotFound()
@@ -166,10 +170,12 @@ async def edit_field(request):
 
 
 async def get_profile(request):
-    resume = profile_mod.resume_path()
+    resume, own = profile_mod.resume_path(), own_chrome.load()
+    found = own["profile"] if own else own_chrome.find_profile()
     return web.json_response({
         "values": profile_mod.load(), "resume": resume.name if resume else None,
         "fields": [dict(zip(("key", "label", "group", "choices"), f)) for f in profile_mod.FIELDS],
+        "chrome": {"on": bool(own), "account": own_chrome.describe(found) if found else ""},
         "answers": list(request.app[STORE].answers().values())})
 
 
@@ -203,6 +209,30 @@ async def open_browser(request):
     except Stop as s:
         return web.json_response({"error": s.message}, status=502)
     return web.json_response({"ok": True})
+
+
+async def use_chrome(request):
+    """Switch between your own Chrome (given its extension's token) and the
+    separate window (given nothing)."""
+    engine, text = request.app[ENGINE], str((await request.json()).get("token", ""))
+    if any(engine.busy(j) for j in engine.tasks):
+        return web.json_response({"error": "Wait for the current form to finish filling first"}, status=409)
+    before, token = own_chrome.load(), own_chrome.clean_token(text)
+    if not text.strip():
+        await engine.disconnect()
+        own_chrome.clear()
+        return web.json_response({"ok": True})
+    profile = own_chrome.find_profile()
+    if not token or not profile:
+        return web.json_response({"error": "That doesn\u2019t look like the token. Click the extension\u2019s icon and copy it again" if profile
+                                  else "Install the Playwright Extension in Chrome first"}, status=400)
+    own_chrome.save(token, profile)
+    try:
+        await engine.try_own()
+    except Stop:
+        own_chrome.save(**before) if before else own_chrome.clear()
+        return web.json_response({"error": "Chrome didn\u2019t accept that token. Copy it again from the extension\u2019s page"}, status=502)
+    return web.json_response({"ok": True, "account": own_chrome.describe(profile)})
 
 
 async def forget(request):
@@ -310,6 +340,7 @@ def make_app() -> web.Application:
         web.post("/api/resume", upload_resume),
         web.post("/api/resume/read", read_resume),
         web.post("/api/browser", open_browser),
+        web.post("/api/chrome", use_chrome),
         web.post("/api/forget", forget),
         web.get("/api/alerts", get_alerts),
         web.get("/api/preview", preview),

@@ -1,4 +1,7 @@
-"""Runs applications in a dedicated Chrome window and stops before Submit."""
+"""Runs applications in Chrome and stops before Submit.
+
+Forms open in your own Chrome once it's connected on the Profile page (see
+own_chrome.py), and otherwise in a separate Chrome window."""
 
 import asyncio
 import logging
@@ -9,7 +12,7 @@ import time
 import requests
 from playwright.async_api import Browser, Error as PWError, Page, async_playwright
 
-from . import answers, config, filler, letter, policy, postings, profile as profile_mod
+from . import answers, config, filler, letter, own_chrome, policy, postings, profile as profile_mod
 from .store import Store
 
 log = logging.getLogger("engine")
@@ -35,6 +38,20 @@ class Stop(Exception):
         self.status, self.message = status, message
 
 
+def _bring_forward(marker: str | None) -> None:
+    """Activate a Chrome by process, since two copies share one name: the one
+    started with `marker`, or else your everyday one."""
+    ps = subprocess.run(["/bin/ps", "-axo", "pid=,command="], capture_output=True, text=True, timeout=10).stdout
+    for line in ps.splitlines():
+        pid, _, command = line.strip().partition(" ")
+        if command.startswith(config.CHROME) and "--type=" not in command and (
+                marker in command if marker else "--user-data-dir=" not in command):
+            script = ("ObjC.import('AppKit'); function run(argv){"
+                      "$.NSRunningApplication.runningApplicationWithProcessIdentifier(parseInt(argv[0])).activateWithOptions(3);}")
+            subprocess.run(["/usr/bin/osascript", "-l", "JavaScript", "-e", script, pid], capture_output=True, timeout=10)
+            return
+
+
 class Engine:
     def __init__(self, store: Store):
         self.store = store
@@ -53,13 +70,15 @@ class Engine:
     # ---------------------------------------------------------------- browser
 
     async def connect(self) -> Browser:
-        """Attach to the dedicated Chrome, starting it if needed. It runs on its
-        own, so filled-in tabs survive this app restarting."""
+        """Attach to Chrome, starting it if needed. It runs on its own, so
+        filled-in tabs survive this app restarting."""
         async with self.launch_lock:
             if self.browser and self.browser.is_connected():
                 return self.browser
             self.pages.clear()
             self.pw = self.pw or await async_playwright().start()
+            if settings := own_chrome.load():
+                return await self._connect_own(settings)
             port_file = config.CHROME_DIR / "DevToolsActivePort"
             for attempt in range(2):
                 port = await asyncio.to_thread(self._running_port, port_file)
@@ -89,6 +108,73 @@ class Engine:
                     if port_file.exists() and port_file.read_text().strip():
                         break
             raise Stop("error", "Couldn't open the autofill Chrome. If it's already running, quit it (Cmd+Q) and try again")
+
+    async def _connect_own(self, settings: dict) -> Browser:
+        try:
+            self.browser = await self.pw.chromium.connect_over_cdp(**own_chrome.connection(settings))
+        except PWError as e:
+            text = str(e).split("\n")[0].replace(settings["token"], "[token]")
+            log.warning("Couldn't connect to your Chrome: %s", text[:300])
+            raise Stop("error", "Couldn't connect to your Chrome. Check that the Playwright Extension is on, "
+                                "then paste its token again on the Profile page") from None
+        by_url = {page.url: page for page in self.browser.contexts[0].pages}
+        for job in self.store.list():
+            if job.get("tab_url") in by_url:
+                self.pages[job["id"]] = by_url[job["tab_url"]]
+        return self.browser
+
+    async def disconnect(self) -> None:
+        """Let go of Chrome. Its tabs stay open."""
+        async with self.launch_lock:
+            browser, self.browser = self.browser, None
+            self.pages.clear()
+            if browser and browser.is_connected():
+                await browser.close()
+
+    async def try_own(self) -> None:
+        """Prove your Chrome can be reached. Raises Stop if it can't."""
+        await self.disconnect()
+        await self.connect()
+        await self._drop_blank_tabs()
+        await self._release()
+
+    def _spare_tabs(self) -> list[Page]:
+        """Blank tabs that come with a new connection to your Chrome."""
+        used = list(self.pages.values())
+        return [p for p in self.browser.contexts[0].pages if p.url == "about:blank" and p not in used]
+
+    async def _drop_blank_tabs(self) -> None:
+        for page in self._spare_tabs():
+            try:
+                await page.close()
+            except PWError:
+                pass  # already gone
+
+    async def _release(self) -> None:
+        """Disconnect from your Chrome when no form is waiting in it, which also
+        takes down its "started debugging this browser" bar."""
+        if not own_chrome.load() or not self.browser or any(self.busy(j) for j in self.tasks) or self.launch_lock.locked():
+            return
+        for jid, page in list(self.pages.items()):
+            job = self.store.get(jid)
+            if page.is_closed() or not job or job["status"] == "submitted":
+                del self.pages[jid]
+        if not self.pages:
+            await self.disconnect()
+
+    def tab_open(self, jid: str) -> bool:
+        page = self.pages.get(jid)
+        if page and not page.is_closed():
+            return True
+        # Not connected to your Chrome right now, so go by what was left there.
+        connected = self.browser and self.browser.is_connected()
+        return bool(own_chrome.load() and not connected and (self.store.get(jid) or {}).get("tab_url"))
+
+    def _note_tab(self, jid: str, page: Page) -> None:
+        """Remember where a job's tab is, to find it after a restart."""
+        job = self.store.get(jid)
+        if job and not page.is_closed() and page.url != "about:blank" and job.get("tab_url") != page.url:
+            self.store.set(jid, tab_url=page.url)
 
     @staticmethod
     def _running_port(port_file) -> int | None:
@@ -128,18 +214,39 @@ class Engine:
                 self.pages[job["id"]] = tabs[job["target"]]
 
     async def page_for(self, jid: str) -> Page | None:
+        own = own_chrome.load()
+        if own and not self.tab_open(jid):
+            return None  # don't open anything in your Chrome just to look
         try:
             await self.connect()
         except Stop:
+            if own:
+                raise
             return None
         page = self.pages.get(jid)
-        return page if page and not page.is_closed() else None
+        if page and not page.is_closed():
+            return page
+        if own:
+            self.store.set(jid, tab_url="")
+            await self._drop_blank_tabs()
+        return None
 
     async def _new_page(self, jid: str) -> Page:
-        browser = await self.connect()
-        page = await browser.contexts[0].new_page()
+        own = own_chrome.load()
+        for attempt in range(2):
+            browser = await self.connect()
+            try:
+                spare = self._spare_tabs() if own else []
+                page = spare[0] if spare else await browser.contexts[0].new_page()
+                break
+            except PWError:
+                # That account's last window was closed. Connecting again opens one.
+                if not own or attempt or any(self.busy(j) for j in self.tasks if j != jid):
+                    raise
+                await self.disconnect()
         self.pages[jid] = page
-        self.store.set(jid, target=await self._target(page))
+        if not own:
+            self.store.set(jid, target=await self._target(page))
         return page
 
     async def show(self, jid: str) -> bool:
@@ -159,28 +266,24 @@ class Engine:
 
     @staticmethod
     async def _activate() -> None:
-        """Make the autofill Chrome the frontmost app. It's a second copy of
-        Chrome, so it has to be picked by process, not by name."""
+        """Make the right Chrome the frontmost app."""
         if not config.HEADLESS:
-            script = ("ObjC.import('AppKit'); function run(argv){const dir=argv[0];"
-                      "const app=Application.currentApplication(); app.includeStandardAdditions=true;"
-                      "const pid=app.doShellScript(\"/bin/ps -axo pid=,command= | /usr/bin/grep -F -- '--user-data-dir=\"+dir+\"' | "
-                      "/usr/bin/grep -v -e grep -e '--type=' | /usr/bin/awk '{print $1; exit}'\");"
-                      "const a=$.NSRunningApplication.runningApplicationWithProcessIdentifier(parseInt(pid)); a.activateWithOptions(3);}")
-            await asyncio.to_thread(subprocess.run, ["/usr/bin/osascript", "-l", "JavaScript", "-e", script, str(config.CHROME_DIR)],
-                                    capture_output=True, timeout=10)
+            await asyncio.to_thread(_bring_forward, f"--user-data-dir={config.CHROME_DIR}" if not own_chrome.load() else None)
 
     async def close(self, jid: str) -> None:
         page = self.pages.pop(jid, None)
         if page and not page.is_closed():
             await page.close()
+            self.store.set(jid, tab_url="")
 
     async def notice_submitted(self) -> list[str]:
         """Jobs you have just submitted yourself: the form is gone from their
         tab and the site is thanking you for applying."""
         done = []
+        await self._release()
         for jid, page in list(self.pages.items()):
             job = self.store.get(jid)
+            self._note_tab(jid, page)
             if not job or job["status"] not in ("ready", "needs_you") or self.busy(jid) or page.is_closed():
                 continue
             try:
@@ -218,10 +321,10 @@ class Engine:
                     raise Stop("opened", f"Add your {', '.join(missing)} in Profile first, then press Yes")
                 job = self.store.get(jid)
                 self.store.set(jid, status="filling", message="Opening the application")
-                page = await self.page_for(jid) if resume else None
+                page = await self.page_for(jid) if resume or own_chrome.load() else None
                 if resume and not page:
                     raise Stop("error", "That tab was closed. Press Fill again")
-                if not page:
+                if not resume:
                     await self.close(jid)
                     page = await self._new_page(jid)
                     self.store.set(jid, fields=[], cost=0)
@@ -246,6 +349,7 @@ class Engine:
             finally:
                 if page and not page.is_closed():
                     await filler.guard(page, False)  # hand the form over to you
+                    self._note_tab(jid, page)
 
     def _notify(self, jid: str, message: str) -> None:
         if config.HEADLESS:
@@ -513,8 +617,11 @@ class Engine:
                 return False, "Unknown question"
             if remember and rec["kind"] != "file" and rec.get("category") != "blocked":
                 self.store.remember(rec["label"], "; ".join(values))
-            page = await self.page_for(jid)
             ok, note = False, "Saved, but the tab is closed. Press Fill again to use it"
+            try:
+                page = await self.page_for(jid)
+            except Stop as s:
+                page, note = None, f"Saved, but not in the form. {s.message}"
             if page:
                 await filler.guard(page, True)
                 try:

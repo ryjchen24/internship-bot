@@ -374,6 +374,19 @@ async function drawProfile() {
     try { await save(); const r = await api('/api/resume/read', {}); toast(r.found.length ? `Filled ${r.found.length} blanks. Check them below` : 'Nothing new found'); } finally { drawProfile(); tick(); }
   }) }, 'Fill blanks from resume');
   const set = (title, why, ...body) => h('section', { className: 'set' }, h('div', {}, h('h3', {}, title), why && h('p', { className: 'sub' }, why)), h('div', {}, body));
+  const token = h('input', { type: 'password', placeholder: 'Paste the token here', autocomplete: 'off', ariaLabel: 'Extension token' });
+  const connect = h('button', { className: 'btn main', onclick: attempt(async () => {
+    if (!token.value.trim()) throw new Error('Paste the token first');
+    connect.disabled = true; connect.textContent = 'Connecting\u2026';
+    try { const r = await api('/api/chrome', { token: token.value }); await save(); toast(`Connected to ${r.account}`); drawProfile(); }
+    finally { connect.disabled = false; connect.textContent = 'Connect'; }
+  }) }, 'Connect');
+  const browser = p.chrome.on
+    ? set('Browser', 'Forms open as tabs in your own Chrome.', h('p', { className: 'file' }, `Using ${p.chrome.account}`),
+      h('div', { className: 'acts' }, btn('Use a separate window instead', async () => { await save(); await api('/api/chrome', { token: '' }); drawProfile(); })))
+    : set('Browser', 'Forms open in a separate Chrome window. Connect your own Chrome to open them as tabs there, already signed in.',
+      p.chrome.account ? h('div', { className: 'stack' }, h('label', {}, `In the ${p.chrome.account} Chrome window, click the Playwright Extension icon and copy its token`, token), h('div', { className: 'acts' }, connect))
+        : h('p', { className: 'sub' }, 'First install the ', h('a', { href: 'https://chromewebstore.google.com/detail/playwright-extension/mmlmfjhmonkocbjadbfplnigmagldckm', target: '_blank', rel: 'noopener noreferrer' }, 'Playwright Extension'), ' in the Chrome window you want to use, then reload this page.'));
   main.replaceChildren(h('div', { className: 'page' }, h('div', {},
     h('h2', {}, 'Profile'), h('p', { className: 'sub' }, 'Forms are filled in from what you put here. It\u2019s saved only on this Mac.'),
     set('Resume', 'Attached to every application.', p.resume && h('p', { className: 'file' }, p.resume),
@@ -383,8 +396,9 @@ async function drawProfile() {
       h('label', {}, 'Notes for drafts: what you like working on, projects you would mention, how you want to sound', inputs.about),
       h('label', {}, 'Draft a cover letter', inputs.cover_letter),
       h('label', { className: 'tick' }, terms, h('span', {}, 'Accept privacy, terms and "I certify" statements for me. Off means those are left for you to read. You are still the one who submits.')))),
+    browser,
     set('Sign-ins', 'Greenhouse, Ashby and Lever need no account. Each company\u2019s Workday has its own: sign in once, let Chrome save the password, and it stays signed in.',
-      h('div', { className: 'acts' }, btn('Open the autofill browser', () => api('/api/browser', {})))),
+      !p.chrome.on && h('div', { className: 'acts' }, btn('Open the autofill browser', () => api('/api/browser', {})))),
     p.answers.length ? set('Remembered answers', 'Reused whenever a form asks the same question.', p.answers.map(a => h('div', { className: 'mem' }, h('div', {}, h('span', {}, a.label), h('div', {}, a.answer)),
       h('button', { className: 'link', onclick: attempt(async () => { await api('/api/forget', { question: a.question }); drawProfile(); }) }, 'Forget')))) : '',
     h('div', { className: 'save' }, btn('Save profile', async () => { await save(); toast('Saved'); tick(); }, 'main')))));

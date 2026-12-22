@@ -20,6 +20,9 @@ PROFILE_FILE = HOME / "profile.json"
 DB_FILE = HOME / "jobs.db"
 FILES_DIR = HOME / "files"
 CHROME_DIR = HOME / "chrome"
+OWN_CHROME_FILE = HOME / "own-chrome.json"
+CHROME_DATA = Path("~/Library/Application Support/Google/Chrome").expanduser()
+OWN_CHROME_URL = ""  # tests only
 ALERTS_FILE = HOME / "alerts.jsonl"
 FEED_URL = os.environ.get(
     "AUTOFILL_FEED_URL", "https://raw.githubusercontent.com/ryjchen24/internship-bot/main/alerts.jsonl")

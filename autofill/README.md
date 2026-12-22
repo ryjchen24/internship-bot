@@ -20,6 +20,26 @@ you set it.
 
 Needs Google Chrome and Claude Code signed in (`claude`).
 
+## Use your own Chrome
+
+By default forms open in a separate Chrome window. To have them open as new tabs
+in the Chrome you already use, signed in as you:
+
+1. In the Chrome window for the account you want, install the
+   [Playwright Extension](https://chromewebstore.google.com/detail/playwright-extension/mmlmfjhmonkocbjadbfplnigmagldckm).
+2. Click its icon and copy the token.
+3. Paste it under **Profile > Browser** and press **Connect**.
+
+If that account has a window open, forms open there; if not, one opens. They sit in
+a tab group called "Internship autofill". While a form is waiting for you, Chrome
+shows a bar saying the extension is debugging the browser. Leave it: it goes away
+once you've applied or closed the form's tab.
+
+The site can only control tabs it opened, but through the extension it could read
+that account's cookies. Treat the token like a password. It is kept in
+`~/.internship-autofill/own-chrome.json`, which only your Mac user can read. **Use a
+separate window instead** on the same page deletes it.
+
 ## Use it
 
 **Alerts** is the Discord channel's list: the same internships in the same order,
