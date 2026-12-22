@@ -17,6 +17,7 @@ import time
 import requests
 from dotenv import load_dotenv
 
+import feed
 import sources
 import state
 from bot import find_matches, format_message, select_new
@@ -97,10 +98,11 @@ def main() -> int:
             post_message(token, channel_id,
                          f"➕ Now checking {len(sources.load_boards())} career boards directly. "
                          f"{len(backlog)} matching internships were already open on the new ones; "
-                         "they're in your dashboard's Browse tab instead of pinging one by one.")
+                         "they're under All open roles on your dashboard instead of pinging one by one.")
         for listing in select_new(matches, seen):
             try:
                 post_message(token, channel_id, format_message(listing, mention))
+                feed.record(listing)
                 seen.update(listing["seen_keys"])
                 sent += 1
                 log.info("Alerted: %s — %s", listing["company"], listing["title"])
@@ -109,6 +111,8 @@ def main() -> int:
                 log.error("Failed to send alert for %s: %s", listing["url"], exc)
 
     state.save_seen(seen)
+    if sent:
+        feed.publish()
 
     if heartbeat:
         done = int(time.time())

@@ -101,7 +101,7 @@ workflow). Actions minutes are only unlimited/free on **public** repos.
 
 `bot.py` still works as a persistent gateway bot if you prefer instant-ish
 hosting on Railway/Fly: set `DISCORD_BOT_TOKEN`, `DISCORD_CHANNEL_ID` (and
-optionally `DISCORD_MENTION`) as env vars, use the included `Procfile`, and
+optionally `DISCORD_MENTION`) as env vars, use `python bot.py` as the start command, and
 put `SEEN_URLS_FILE` on a persistent volume (e.g. `/data/seen_urls.json`) so
 redeploys don't wipe alert history. Don't run both deployments at once —
 they'd double-post.
@@ -116,6 +116,7 @@ they'd double-post.
 | `sources.py` | Fetch + normalize trackers and direct career boards, cross-source dedup |
 | `direct_boards.json` | Verified company → Greenhouse/Lever/Ashby board mapping |
 | `filters.py` | Target-company / CS-relevance / undergrad-eligibility logic |
+| `feed.py`, `alerts.jsonl` | Every alert sent to Discord, which the dashboard shows as its list |
 | `state.py` | Load/save `seen_urls.json` (already-alerted URLs) |
 | `test_bot.py` | Offline tests: `python -m unittest test_bot` |
 | `autofill/` | Local dashboard that fills in applications for review |

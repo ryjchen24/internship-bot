@@ -18,14 +18,16 @@ from aiohttp import web
 import bot
 import sources
 
-from . import answers, config, llm, postings, profile as profile_mod
+from . import alerts, answers, config, llm, postings, profile as profile_mod
 from .engine import Engine, Stop
 from .store import Store, job_id
 
 log = logging.getLogger("server")
 WEB = Path(__file__).parent / "web"
 BROWSE_MAX_AGE = 20 * 60
-STORE, ENGINE, BROWSE, TASKS = (web.AppKey(n, object) for n in ("store", "engine", "browse", "tasks"))
+FEED_MAX_AGE = 60
+UNDO_SECONDS = 10
+STORE, ENGINE, BROWSE, TASKS, FEED, PREVIEWS = (web.AppKey(n, object) for n in ("store", "engine", "browse", "tasks", "feed", "previews"))
 
 CSP = ("default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; "
        "base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
@@ -48,7 +50,7 @@ async def protect(request: web.Request, handler):
 
 
 def summary(job: dict) -> dict:
-    return {k: job.get(k) for k in ("id", "url", "company", "title", "status", "message", "added", "updated", "locations")} | {
+    return {k: job.get(k) for k in ("id", "url", "company", "title", "status", "message", "added", "updated", "locations", "link", "applied")} | {
         "host": urlparse(job["url"]).netloc, "ats": postings.parse(job["url"])["ats"]}
 
 
@@ -66,7 +68,7 @@ async def open_job(request):
     if parts.scheme not in ("http", "https") or not parts.netloc or len(url) > 2000:
         raise web.HTTPBadRequest(text="That link isn't a web address")
     job = await add_job(request.app, url, request.query.get("c", ""), request.query.get("t", ""))
-    raise web.HTTPSeeOther(f"/#job={job['id']}")
+    raise web.HTTPSeeOther(f"/#queue/{job['id']}")
 
 
 def background(app, coro) -> None:
@@ -76,17 +78,24 @@ def background(app, coro) -> None:
 
 
 async def add_job(app, url: str, company: str, title: str) -> dict:
+    link = job_id(url)
+    known = app[STORE].find(link)
+    if known:
+        return known
     url = (await asyncio.to_thread(sources.resolve_redirect, {"url": url, "normalized_url": ""}))["url"]
-    job = app[STORE].add(url, company[:200] or postings.company_from(url), title[:300] or "Internship")
+    job = app[STORE].add(url, company[:200] or postings.company_from(url), title[:300] or "Internship", link=link)
     if not job.get("looked_up"):
         background(app, look_up(app, job))
     return job
 
 
+def tidy(text: str | None) -> str:
+    return re.sub(r"[ \t]*\n\s*\n\s*", "\n\n", text or "").strip()
+
+
 async def look_up(app, job: dict) -> None:
     d = await asyncio.to_thread(postings.details, job["url"], job["company"])
-    text = re.sub(r"[ \t]*\n\s*\n\s*", "\n\n", d.get("description") or "").strip()
-    changes = {"looked_up": True, "description": text, "closed": bool(d.get("closed"))}
+    changes = {"looked_up": True, "description": tidy(d.get("description")), "closed": bool(d.get("closed"))}
     changes["locations"] = [x for x in d.get("locations") or [] if x] or job.get("locations") or []
     if d.get("title"):
         changes["title"] = d["title"]
@@ -117,15 +126,16 @@ async def act(request):
         engine.start(jid)
     elif action == "continue":
         engine.start(jid, resume=True)
-    elif action == "stop":
+    elif action == "remove":
+        running = engine.busy(jid)
         engine.cancel(jid)
-        store.set(jid, status="needs_you", message="Stopped. The tab is still open")
-    elif action == "no":
-        engine.cancel(jid)
-        await engine.close(jid)
-        store.set(jid, status="skipped", message="")
+        store.set(jid, status="removed", message="" if running else job["message"], before="opened" if running else job["status"])
+        background(request.app, purge_later(request.app, jid))
+    elif action == "undo":
+        if job["status"] == "removed":
+            store.set(jid, status=job.get("before") or "opened")
     elif action == "submitted":
-        store.set(jid, status="submitted", message="")
+        store.set(jid, status="submitted", message="", applied=time.time())
     elif action == "reopen":
         store.set(jid, status="opened", message="")
     elif action == "show":
@@ -134,6 +144,14 @@ async def act(request):
     else:
         raise web.HTTPNotFound()
     return web.json_response({"ok": True})
+
+
+async def purge_later(app, jid: str) -> None:
+    await asyncio.sleep(UNDO_SECONDS)
+    job = app[STORE].get(jid)
+    if job and job["status"] == "removed":
+        await app[ENGINE].close(jid)
+        app[STORE].delete(jid)
 
 
 async def edit_field(request):
@@ -193,14 +211,43 @@ async def forget(request):
     return web.json_response({"ok": True})
 
 
-# ------------------------------------------------------------------- browse
+# ------------------------------------------------------------ alerts, browse
+
+async def refresh_feed(app) -> None:
+    await asyncio.to_thread(app[FEED].refresh)
+
+
+async def get_alerts(request):
+    """Exactly what the bot posted in Discord, newest first."""
+    feed = request.app[FEED]
+    if time.time() - feed.checked > FEED_MAX_AGE:
+        feed.checked = time.time()
+        background(request.app, refresh_feed(request.app))
+    version = str(feed.version)
+    same = request.query.get("v") == version
+    return web.json_response({"v": version, "synced": feed.synced} | ({} if same else {"roles": feed.rows}))
+
+
+async def preview(request):
+    """A posting's description, without adding it to the queue."""
+    url, cache = request.query.get("u", ""), request.app[PREVIEWS]
+    if urlparse(url).scheme not in ("http", "https"):
+        raise web.HTTPBadRequest(text="That link isn't a web address")
+    if url not in cache:
+        real = (await asyncio.to_thread(sources.resolve_redirect, {"url": url, "normalized_url": ""}))["url"]
+        d = await asyncio.to_thread(postings.details, real, request.query.get("c", ""))
+        if len(cache) > 300:
+            cache.clear()
+        cache[url] = {"url": real, "host": urlparse(real).netloc, "description": tidy(d.get("description")), "closed": bool(d.get("closed"))}
+    return web.json_response(cache[url])
+
 
 def _live_roles() -> list[dict]:
     """Every currently open role that would earn a star in Discord."""
     roles = []
     for m in bot.find_matches(sources.fetch_all()):
         if m["is_target"]:
-            roles.append({"company": m["company"], "title": m["title"], "url": m["url"], "locations": m["locations"][:6],
+            roles.append({"id": job_id(m["url"]), "company": m["company"], "title": m["title"], "url": m["url"], "locations": m["locations"][:6],
                           "posted": m["date_posted"] or 0, "direct": bool(m.get("board"))})
     return sorted(roles, key=lambda r: -r["posted"])
 
@@ -225,18 +272,18 @@ async def browse(request):
     cache = request.app[BROWSE]
     if time.time() - cache.get("at", 0) > BROWSE_MAX_AGE:
         background(request.app, refresh_browse(request.app))
-    known = {j["id"]: j["status"] for j in request.app[STORE].list()}
-    return web.json_response({
-        "at": cache.get("at", 0), "busy": cache.get("busy", False) or not cache.get("at"),
-        "roles": [r | {"status": known.get(job_id(r["url"]))} for r in cache.get("roles", [])]})
+    return web.json_response({"at": cache.get("at", 0), "busy": cache.get("busy", False) or not cache.get("at"),
+                              "roles": [{"id": job_id(r["url"])} | r for r in cache.get("roles", [])]})
 
 
-async def browse_add(request):
+async def add(request):
     body = await request.json()
     url = str(body.get("url", ""))
     if urlparse(url).scheme not in ("http", "https"):
         raise web.HTTPBadRequest(text="That link isn't a web address")
     job = await add_job(request.app, url, str(body.get("company", "")), str(body.get("title", "")))
+    if body.get("start") and job["status"] in ("opened", "error"):
+        request.app[ENGINE].start(job["id"])
     return web.json_response({"id": job["id"]})
 
 
@@ -246,10 +293,44 @@ def static(name: str, kind: str):
     return handler
 
 
+async def check_claude(app) -> None:
+    """Once per install, prove Claude answers from here: a background program
+    may not have the same access to your sign-in that a Terminal window has."""
+    if config.CLAUDE_CHECK.exists():
+        return
+    schema = {"type": "object", "additionalProperties": False, "required": ["reply"], "properties": {"reply": {"type": "string"}}}
+    try:
+        await llm.ask("Reply in the schema.", "Say ok", schema)
+        verdict = "ready"
+    except llm.LLMError as e:
+        verdict = str(e)
+    log.info("Claude check: %s", verdict)
+    config.CLAUDE_CHECK.write_text(verdict, "utf-8")
+
+
+async def watch_submissions(app) -> None:
+    while True:
+        await asyncio.sleep(4)
+        try:
+            await app[ENGINE].notice_submitted()
+        except Exception:
+            log.exception("Checking for submitted applications failed")
+
+
+async def on_start(app) -> None:
+    app[STORE].purge()
+    background(app, watch_submissions(app))
+    background(app, check_claude(app))
+    if time.time() - app[BROWSE].get("at", 0) > BROWSE_MAX_AGE:
+        background(app, refresh_browse(app))
+
+
 def make_app() -> web.Application:
     config.ensure_home()
     app = web.Application(middlewares=[protect], client_max_size=12 * 1024 * 1024)
     app[TASKS] = set()
+    app[FEED] = alerts.Feed()
+    app[PREVIEWS] = {}
     app[STORE] = Store()
     app[ENGINE] = Engine(app[STORE])
     try:
@@ -271,8 +352,10 @@ def make_app() -> web.Application:
         web.post("/api/resume/read", read_resume),
         web.post("/api/browser", open_browser),
         web.post("/api/forget", forget),
+        web.get("/api/alerts", get_alerts),
+        web.get("/api/preview", preview),
         web.get("/api/browse", browse),
-        web.post("/api/browse/add", browse_add),
+        web.post("/api/add", add),
     ])
     return app
 
@@ -281,7 +364,9 @@ def main() -> None:
     logging.basicConfig(level=logging.INFO, stream=sys.stdout, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     logging.getLogger("aiohttp.access").setLevel(logging.WARNING)
     print(f"Autofill dashboard: http://localhost:{config.PORT}", flush=True)
-    web.run_app(make_app(), host="127.0.0.1", port=config.PORT, print=None)
+    app = make_app()
+    app.on_startup.append(on_start)
+    web.run_app(app, host="127.0.0.1", port=config.PORT, print=None)
 
 
 if __name__ == "__main__":

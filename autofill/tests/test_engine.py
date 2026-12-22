@@ -93,6 +93,7 @@ class EngineTests(unittest.IsolatedAsyncioTestCase):
         f = self.by_label(job)
         page = self.engine.pages[job["id"]]
         value = lambda sel: page.locator(sel).input_value()  # noqa: E731
+        self.assertEqual(await self.engine.notice_submitted(), [], "a filled form isn't a submitted one")
         picked = lambda i: page.evaluate("i=>document.getElementById(i).closest('.select__control').innerText.trim()", i)  # noqa: E731
         self.assertEqual([await value(s) for s in ("#first_name", "#last_name", "#email", "#phone", "#grad")],
                          ["Test", "Person", "t@example.com", "5551234567", "2028"])
@@ -143,6 +144,8 @@ class EngineTests(unittest.IsolatedAsyncioTestCase):
             await page.locator("button[type=submit]").click()
         self.assertEqual(len(self.site["submissions"]), 1)
         self.site["submissions"].clear()
+        self.assertEqual(await self.engine.notice_submitted(), [job["id"]])
+        self.assertEqual(self.store.get(job["id"])["status"], "submitted")
 
     async def test_guard_blocks_submit_while_filling(self):
         job = await self.run_job("/form")
@@ -176,6 +179,15 @@ class EngineTests(unittest.IsolatedAsyncioTestCase):
         self.engine = engine_mod.Engine(self.store)
         page = await self.engine.page_for(job["id"])
         self.assertEqual(await page.locator("#first_name").input_value(), "Test")
+
+    async def test_reconnects_after_every_window_was_closed(self):
+        for page in list((await self.engine.connect()).contexts[0].pages):
+            await page.close()
+        await asyncio.sleep(0.5)
+        await self.engine.pw.stop()
+        self.engine = engine_mod.Engine(self.store)
+        job = await self.run_job("/form")
+        self.assertIn(job["status"], ("ready", "needs_you"), job["message"])
 
     async def test_workday_steps_to_review_and_stops(self):
         self.store.remember("How Did You Hear About Us?", "Job Board")

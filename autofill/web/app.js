@@ -1,7 +1,13 @@
 'use strict';
 const $ = s => document.querySelector(s);
 const main = $('#main');
-let jobs = [], current = null, shownStamp = '', tab = 'queue', roles = null, roleFilter = '';
+let tab = 'alerts', picked = null;   // picked: the row open on the right
+let jobs = [], missing = [], down = false;
+let feed = { v: '', roles: [], synced: 0 }, open = { roles: [], at: 0, when: 0 };
+let source = 'discord', words = '', starred = false, limit = 120;
+let drawn = '', listed = '';
+const dirty = new Set(), previews = new Map();
+let seen = +(localStorage.seen || 0);  // newest alert you had seen when you last left
 
 // Everything is built with textContent, so page text can never become markup.
 function h(tag, props = {}, ...kids) {
@@ -12,76 +18,264 @@ function h(tag, props = {}, ...kids) {
     else if (k in el && k !== 'list') el[k] = v;
     else el.setAttribute(k, v === true ? '' : v);
   }
-  el.append(...kids.flat().filter(x => x !== null && x !== undefined && x !== false));
+  el.append(...kids.flat(2).filter(x => x !== null && x !== undefined && x !== false && x !== ''));
   return el;
 }
 async function api(path, body) {
   const opt = body === undefined ? {} : body instanceof FormData
     ? { method: 'POST', headers: { 'X-Autofill': '1' }, body }
     : { method: 'POST', headers: { 'X-Autofill': '1', 'Content-Type': 'application/json' }, body: JSON.stringify(body) };
-  const r = await fetch(path, opt);
-  const text = await r.text();
-  let data = {};
+  const r = await fetch(path, opt), text = await r.text();
+  let data;
   try { data = JSON.parse(text); } catch { data = { error: text }; }
-  if (!r.ok) throw new Error(data.error || 'Request failed');
+  if (!r.ok) throw new Error(data.error || 'That didn\u2019t work');
   return data;
 }
 let toastTimer;
-function toast(msg) {
+function toast(msg, label, fn) {
   const t = $('#toast');
-  t.textContent = msg; t.classList.add('on');
-  clearTimeout(toastTimer); toastTimer = setTimeout(() => t.classList.remove('on'), 3500);
+  t.replaceChildren(msg, ...(label ? [h('button', { className: 'link', onclick: () => { t.hidden = true; fn(); } }, label)] : []));
+  t.hidden = false;
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => { t.hidden = true; }, label ? 8000 : 3500);
 }
 const attempt = fn => async (...a) => { try { await fn(...a); } catch (e) { toast(e.message); } };
+
+// ------------------------------------------------------------- small pieces
 const ago = t => {
   const s = Date.now() / 1000 - t;
-  return s < 3600 ? `${Math.max(1, Math.round(s / 60))} min ago` : s < 86400 ? `${Math.round(s / 3600)} h ago` : `${Math.round(s / 86400)} d ago`;
+  return s < 90 ? 'just now' : s < 3600 ? `${Math.round(s / 60)} min ago` : s < 86400 ? `${Math.round(s / 3600)} h ago` : `${Math.round(s / 86400)} days ago`.replace(/^1 days/, '1 day');
 };
+const clock = t => new Date(t * 1000).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+function day(t) {
+  const d = new Date(t * 1000), days = Math.round((new Date().setHours(0, 0, 0, 0) - new Date(d).setHours(0, 0, 0, 0)) / 864e5);
+  return days === 0 ? 'Today' : days === 1 ? 'Yesterday' : d.toLocaleDateString([], { weekday: 'long', month: 'short', day: 'numeric' });
+}
+const LABEL = { opened: 'To decide', queued: 'Waiting', filling: 'Filling in', login: 'Sign in', needs_you: 'Needs you', ready: 'Ready', error: 'Problem', submitted: 'Applied' };
+const jobFor = id => jobs.find(j => j.id === id || j.link === id);
+const waiting = () => jobs.filter(j => j.status !== 'submitted');
 
-// ------------------------------------------------------------------ queue
-const GROUPS = [
-  ['Needs you', ['needs_you', 'login', 'error']],
-  ['Ready to review', ['ready']],
-  ['Filling in', ['filling', 'queued']],
-  ['Yes or no?', ['opened']],
-  ['Submitted', ['submitted']],
-  ['Said no', ['skipped']],
-];
-const ordered = () => GROUPS.flatMap(([, st]) => jobs.filter(j => st.includes(j.status)));
+function prose(text) {
+  const box = h('div', { className: 'desc' });
+  let ul = null;
+  for (const line of text.split('\n').map(s => s.trim())) {
+    if (!line) continue;
+    if (/^[\u2022\u00b7*-]\s/.test(line)) { ul ||= box.appendChild(h('ul')); ul.append(h('li', {}, line.slice(2))); continue; }
+    ul = null;
+    box.append(h(line.length < 64 && !/[.!?,;]$/.test(line) ? 'h4' : 'p', {}, line));
+  }
+  return box;
+}
+function row(o, id, extra) {
+  const job = jobFor(o.id);
+  return h('button', { className: 'row', 'aria-current': id === picked ? 'true' : null, onclick: () => pick(id) },
+    h('div', {},
+      h('div', { className: 'co' + (extra.isNew ? ' new' : '') }, o.company, o.star && h('span', { className: 'star', title: 'Starred in Discord' }, ' \u2605')),
+      h('div', { className: 'ti' }, o.title),
+      h('div', { className: 'lo' }, extra.sub || (o.locations || []).join(' / '))),
+    h('div', { className: 'end' }, extra.time, job && extra.tag !== false && h('span', { className: 'tag ' + job.status }, LABEL[job.status])));
+}
 
-function drawList() {
+// ------------------------------------------------------------------ alerts
+const keyOf = r => r.at ? `${r.id}.${r.at}` : r.id;
+const pool = () => source === 'discord' ? feed.roles : open.roles;
+function hits() {
+  const ws = words.toLowerCase().split(/\s+/).filter(Boolean);
+  return pool().filter(r => (!starred || r.star || source === 'all') &&
+    (!ws.length || (t => ws.every(w => t.includes(w)))([r.company, r.title, ...r.locations].join(' ').toLowerCase())));
+}
+const isLink = () => /^https?:\/\/\S+$/i.test(words.trim());
+
+function drawAlerts() {
+  const find = h('input', { type: 'search', id: 'find', placeholder: 'Search, or paste a job link', 'aria-label': 'Search alerts or paste a job link', value: words,
+    oninput: () => { words = find.value; limit = 120; listAlerts(true); } });
+  const chip = (label, on, fn) => h('button', { className: 'chip', 'aria-pressed': String(on), onclick: fn }, label);
+  const set = (src, star) => { source = src; starred = star; limit = 120; picked = null; drawAlerts(); if (src === 'all') loadOpen(); };
+  main.replaceChildren(h('div', { className: 'split' + (picked ? ' open' : '') },
+    h('div', { className: 'left' },
+      h('div', { className: 'tools' }, find, h('div', { className: 'switch' },
+        chip('Same as Discord', source === 'discord' && !starred, () => set('discord', false)),
+        chip('Starred', source === 'discord' && starred, () => set('discord', true)),
+        chip('All open roles', source === 'all', () => set('all', false)))),
+      h('div', { className: 'list' })),
+    h('div', { className: 'detail' })));
+  drawn = ''; listed = '';
+  $('.list').addEventListener('scroll', e => { const l = e.target; if (l.scrollTop + l.clientHeight > l.scrollHeight - 600 && limit < hits().length) { limit += 120; listAlerts(true); } });
+  firstAlert();
+  listAlerts(true);
+  detail(true).catch(() => {});
+}
+function firstAlert() {
+  if (!picked && innerWidth > 860 && hits().length) { picked = keyOf(hits()[0]); $('.split').classList.add('open'); }
+}
+function listAlerts(force) {
   const box = $('.list');
   if (!box) return;
-  const top = box.scrollTop;
-  box.replaceChildren(...GROUPS.flatMap(([name, st]) => {
-    const mine = jobs.filter(j => st.includes(j.status));
-    if (!mine.length) return [];
-    return [h('h2', {}, `${name} (${mine.length})`), ...mine.map(j =>
-      h('button', { className: 'item', 'aria-current': j.id === current ? 'true' : null, onclick: () => { location.hash = 'job=' + j.id; } },
-        h('b', {}, j.company), h('span', {}, j.title)))];
-  }));
-  if (!jobs.length) box.append(h('p', { className: 'empty' }, 'Nothing here yet. Press "Review & autofill" on a Discord alert, or pick a role in Browse.'));
+  const stamp = [source, starred, words, limit, picked, feed.v, open.when, jobs.map(j => j.id + j.status)].join();
+  if (!force && stamp === listed) return;
+  listed = stamp;
+  const top = box.scrollTop, found = hits(), out = [];
+  if (isLink()) {
+    box.replaceChildren(h('div', { className: 'empty' }, h('button', { className: 'btn main', onclick: attempt(async () => {
+      const r = await api('/api/add', { url: words.trim() }); words = ''; location.hash = 'queue/' + r.id;
+    }) }, 'Add this link to the queue')));
+    return;
+  }
+  const counts = {};
+  if (source === 'discord') for (const r of found) counts[day(r.at)] = (counts[day(r.at)] || 0) + 1;
+  let last = '';
+  for (const r of found.slice(0, limit)) {
+    if (source === 'discord' && day(r.at) !== last) { last = day(r.at); out.push(h('h2', {}, last, h('span', {}, counts[last]))); }
+    out.push(row(r, keyOf(r), source === 'discord' ? { time: clock(r.at), isNew: seen && r.at > seen } : { time: r.posted ? ago(r.posted) : '' }));
+  }
+  if (source === 'all' && found.length) out.unshift(h('h2', {}, 'Newest first', h('span', {}, found.length)));
+  if (!found.length) out.push(h('p', { className: 'empty' }, words ? 'Nothing matches that.' : source === 'all' ? 'Checking every career board. The first time takes about a minute.' : 'Loading alerts\u2026'));
+  box.replaceChildren(...out);
   box.scrollTop = top;
 }
+const loadOpen = attempt(async () => {
+  if (Date.now() - open.when < 60000 && open.roles.length) return;
+  open = Object.assign(await api('/api/browse'), { when: Date.now() });
+  if (tab === 'alerts' && source === 'all') { firstAlert(); listAlerts(); detail(); if (open.busy) setTimeout(() => { open.when = 0; if (source === 'all') loadOpen(); }, 5000); }
+});
+async function loadFeed() {
+  const d = await api('/api/alerts?v=' + feed.v);
+  const first = !feed.roles.length;
+  if (d.roles) feed = d; else feed.synced = d.synced;
+  if (first && !seen && feed.roles.length) { seen = feed.roles[0].at; localStorage.seen = seen; }
+  const fresh = feed.roles.filter(r => r.at > seen).length;
+  $('#n-alerts').textContent = fresh || ''; $('#n-alerts').className = 'hot';
+  $('#sync').textContent = feed.synced ? `Updated ${ago(feed.synced)}` : '';
+  if (tab === 'alerts') { if (first) firstAlert(); listAlerts(); if (first) detail(); }
+}
+// Alerts count as seen once you leave the page, not the moment they load.
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) { if (tab === 'alerts' && feed.roles.length) localStorage.seen = feed.roles[0].at; }
+  else { seen = +(localStorage.seen || seen); tick(); loadFeed().catch(() => {}); }
+});
 
-const act = (id, name) => attempt(async () => { await api(`/api/job/${id}/do/${name}`, {}); await poll(true); });
-async function decide(yes) {
-  const list = ordered().filter(j => j.status === 'opened'), i = list.findIndex(j => j.id === current);
-  if (i < 0) return;
-  const next = list[i + 1] || list[i - 1];
-  await api(`/api/job/${current}/do/${yes ? 'yes' : 'no'}`, {});
-  toast(yes ? 'Filling it in. You can keep going' : 'Removed');
-  if (next) location.hash = 'job=' + next.id;
-  await poll(true);
+// ------------------------------------------------------------------- queue
+const GROUPS = [['Needs you', ['needs_you', 'login', 'error']], ['Ready to submit', ['ready']], ['Filling in', ['filling', 'queued']], ['To decide', ['opened']]];
+const ordered = () => GROUPS.flatMap(([, st]) => jobs.filter(j => st.includes(j.status)));
+function drawQueue() {
+  if (!picked && innerWidth > 860) picked = (ordered()[0] || {}).id || null;
+  main.replaceChildren(h('div', { className: 'split' + (picked ? ' open' : '') },
+    h('div', { className: 'left' }, h('div', { className: 'list' })), h('div', { className: 'detail' })));
+  drawn = ''; listed = '';
+  listQueue(); detail(true);
+}
+function listQueue() {
+  const box = $('.list'), stamp = picked + jobs.map(j => j.id + j.status + j.message + j.title).join();
+  if (!box || stamp === listed) return;
+  listed = stamp;
+  const out = GROUPS.flatMap(([name, st]) => {
+    const mine = jobs.filter(j => st.includes(j.status));
+    return mine.length ? [h('h2', {}, name, h('span', {}, mine.length)), ...mine.map(j => row(j, j.id, { sub: j.message, tag: false }))] : [];
+  });
+  box.replaceChildren(...(out.length ? out : [h('p', { className: 'empty' }, 'Your queue is empty. Press Fill it in on an alert, or open one from Discord.')]));
 }
 
-const CHECK = { drafted: 'Drafted for you, so read it before sending', inferred: 'Worked out from your resume', eligibility: 'Work eligibility, so make sure it is right',
-  prefilled: 'The site filled this in by itself, sometimes wrongly', terms: 'Accepted because you turned that on in Profile' };
+// ------------------------------------------------------------------ detail
+function pick(id) {
+  picked = id; dirty.clear();
+  $('.split').classList.toggle('open', !!id);
+  if (tab === 'queue') { history.replaceState(null, '', '#queue' + (id ? '/' + id : '')); listQueue(); } else listAlerts();
+  detail(true).catch(() => {});
+}
+async function detail(force) {
+  const box = $('.detail');
+  if (!box) return;
+  const role = tab === 'alerts' ? pool().find(r => keyOf(r) === picked) : null;
+  const job = tab === 'alerts' ? role && jobFor(role.id) : jobs.find(j => j.id === picked);
+  if (!job && !role) {
+    if (picked && !jobs.length && !feed.roles.length) return;
+    box.replaceChildren(h('p', { className: 'empty' }, tab === 'alerts' ? 'Pick an internship to read about it. Use the up and down arrow keys to move through the list.' : ''));
+    drawn = ''; return;
+  }
+  const stamp = job ? job.id + job.updated + job.status : 'role' + picked;
+  if (!force && (stamp === drawn || dirty.size)) return;
+  const here = picked, top = drawn.slice(0, 12) === stamp.slice(0, 12) ? box.scrollTop : 0;
+  if (job) {
+    const full = await api('/api/job/' + job.id);
+    if (picked !== here) return;
+    showJob(box, full);
+  } else {
+    showRole(box, role, previews.get(role.url));
+    if (!previews.has(role.url)) {
+      let p;
+      try { p = await api('/api/preview?' + new URLSearchParams({ u: role.url, c: role.company })); previews.set(role.url, p); } catch { p = { description: '' }; }
+      if (picked !== here || jobFor(role.id)) return;
+      showRole(box, role, p);
+    }
+  }
+  drawn = stamp; box.scrollTop = top;
+}
+const btn = (label, fn, cls, key) => h('button', { className: 'btn' + (cls ? ' ' + cls : ''), 'data-key': key, title: key && `Shortcut: ${key}`, onclick: attempt(fn) }, label);
+const back = () => h('p', { className: 'back' }, h('button', { className: 'link', onclick: () => pick(null) }, 'Back to the list'));
+const heading = o => h('div', { className: 'head' }, h('p', {}, o.company), h('h2', {}, o.title));
+const SITES = { 'greenhouse.io': 'Greenhouse', 'ashbyhq.com': 'Ashby', 'lever.co': 'Lever', 'myworkdayjobs.com': 'Workday', 'myworkdaysite.com': 'Workday' };
+const siteName = host => host && (SITES[host.split('.').slice(-2).join('.')] || host.replace(/^www\./, ''));
+const facts = (...pairs) => h('dl', { className: 'facts' }, pairs.filter(([, v]) => v).map(([k, v]) => h('div', {}, h('dt', {}, k), h('dd', {}, v))));
+const posting = url => h('a', { className: 'btn', href: url, target: '_blank', rel: 'noopener noreferrer' }, 'Open posting');
 
+async function take(role, start) {
+  const r = await api('/api/add', { url: role.url, company: role.company, title: role.title, start });
+  toast(start ? `Filling in ${role.company}. You can keep browsing` : 'Saved to your queue');
+  await tick(true);
+  return r;
+}
+function showRole(box, role, p) {
+  box.replaceChildren(back(),
+    heading(role),
+    h('div', { className: 'acts' }, btn('Fill it in', () => take(role, true), 'main', 'F'), btn('Save for later', () => take(role, false), '', 'S'), posting((p && p.url) || role.url)),
+    facts(['Location', role.locations.join(' / ')], ['Sent to Discord', role.at && `${day(role.at)}, ${clock(role.at)}`], ['Posted', role.posted && ago(role.posted)], ['Apply on', p && siteName(p.host)]),
+    p && p.closed && h('p', { className: 'status error' }, 'This posting looks closed.') || '',
+    !p ? h('p', { className: 'desc meta' }, 'Loading the posting\u2026') : p.description ? prose(p.description) : h('p', { className: 'desc meta' }, 'There\u2019s no preview for this site. Open the posting to read it.'));
+}
+async function act(job, name) { await api(`/api/job/${job.id}/do/${name}`, {}); await tick(true); }
+async function remove(job) {
+  if (tab === 'queue') { const l = ordered(), i = l.findIndex(j => j.id === job.id); picked = ((l[i + 1] || l[i - 1]) || {}).id || null; dirty.clear(); history.replaceState(null, '', '#queue' + (picked ? '/' + picked : '')); }
+  await act(job, 'remove');
+  toast(`Removed ${job.company}`, 'Undo', attempt(async () => { await act(job, 'undo'); if (tab === 'queue') pick(job.id); }));
+}
+function showJob(box, job) {
+  const s = job.status, live = job.tab_open, go = (label, name, cls, key) => btn(label, () => act(job, name), cls, key);
+  const show = live && go(s === 'login' ? 'Open sign-in tab' : 'Open filled form', 'show', 'main', 'O');
+  const drop = (label = 'Remove') => btn(label, () => remove(job), '', 'R');
+  const again = main => go('Fill again', 'refill', main && 'main'), sent = go('I submitted it', 'submitted');
+  const acts = {
+    opened: [go('Yes, fill it in', 'yes', 'main', 'F'), drop('No, remove it'), posting(job.url)],
+    queued: [drop('Stop and remove')], filling: [show, drop('Stop and remove')], login: [show, drop('Stop and remove')],
+    needs_you: [show, live && go('Keep filling', 'continue'), !live && again(true), sent, drop()],
+    ready: [show, !live && again(true), sent, drop()],
+    error: [again(true), show, posting(job.url), drop()],
+    submitted: [posting(job.url), go('Move back to queue', 'reopen')],
+  }[s];
+  box.replaceChildren(back(), heading(job),
+    h('div', { className: 'acts' }, acts),
+    job.closed ? h('p', { className: 'status error' }, 'This posting looks closed.') : '',
+    job.message || s === 'submitted' ? h('p', { className: 'status ' + s }, job.message || `Applied ${job.applied ? ago(job.applied) : ''}`) : '',
+    job.fields.length && s !== 'submitted' ? '' : facts(['Location', (job.locations || []).join(' / ')], ['Apply on', siteName(job.host)]),
+    ...(job.fields.length && s !== 'submitted' ? sheet(job).filter(Boolean)
+      : [job.description ? prose(job.description) : h('p', { className: 'desc meta' }, job.looked_up ? 'There\u2019s no preview for this site. Open the posting to read it.' : 'Loading the posting\u2026')]));
+}
+
+const CHECK = { drafted: 'Drafted for you, so read it before sending', inferred: 'Worked out from your resume', eligibility: 'Work eligibility, so make sure it\u2019s right',
+  prefilled: 'The site filled this in by itself, sometimes wrongly', terms: 'Accepted because you turned that on in Profile' };
+function sheet(job) {
+  const need = [], check = [], fine = [], blank = [];
+  for (const f of job.fields) (f.state === 'failed' || (f.required && f.state !== 'filled') ? need : f.state !== 'filled' ? blank : CHECK[f.basis] ? check : fine).push(f);
+  const part = (title, why, list, isOpen, needs) => {
+    if (!list.length) return null;
+    const rows = list.map(f => question(job, f, needs));
+    return isOpen ? h('section', { className: 'group' }, h('h3', {}, title), h('p', { className: 'meta' }, why), rows)
+      : h('details', { className: 'group' }, h('summary', {}, `${title} (${list.length})`), rows);
+  };
+  return [part('Needs you', 'Answer here, or in the form itself.', need, true, true), part('Check these', 'Written or worked out for you.', check, true, false),
+    part('Filled in', '', fine, false, false), part('Left blank', '', blank, false, false)];
+}
 function question(job, f, needs) {
-  const id = 'q-' + f.uid;
+  const id = 'q-' + f.uid, answer = f.answer || [];
   let read, input;
-  const answer = f.answer || [];
   if (f.kind === 'checkboxes') {
     const boxes = f.options.map(o => h('input', { type: 'checkbox', value: o, checked: answer.includes(o) }));
     input = h('div', { className: 'checks', id }, boxes.map((b, i) => h('label', {}, b, ' ', f.options[i])));
@@ -100,149 +294,46 @@ function question(job, f, needs) {
     input = long ? h('textarea', { id, value: answer.join('\n'), rows: 3 }) : h('input', { type: 'text', id, value: answer.join('; ') });
     read = () => [input.value];
   }
-  const remember = h('input', { type: 'checkbox' });
-  const canRemember = read && f.kind !== 'file' && !['drafted'].includes(f.basis) && f.kind !== 'textarea' || (read && needs && f.kind !== 'file');
+  const keep = h('input', { type: 'checkbox' });
+  const canKeep = read && f.kind !== 'file' && (needs || (f.basis !== 'drafted' && f.kind !== 'textarea'));
   const note = f.note || (f.state === 'filled' && CHECK[f.basis]) || '';
   const save = read && h('button', { className: 'btn', onclick: attempt(async ev => {
     ev.target.disabled = true;
     try {
-      const r = await api(`/api/job/${job.id}/field`, { uid: f.uid, values: read(), remember: remember.checked });
+      const r = await api(`/api/job/${job.id}/field`, { uid: f.uid, values: read(), remember: keep.checked });
       toast(r.ok ? 'Updated in the form' : r.note);
-      dirty.delete(f.uid);
-      await poll(true);
+      dirty.delete(f.uid); drawn = '';
+      await tick(true);
     } finally { ev.target.disabled = false; }
   }) }, 'Put in form');
-  const row = h('div', { className: 'row', hidden: !needs && f.state !== 'failed' }, save, canRemember && h('label', {}, remember, ' Remember for next time'));
+  const line = h('div', { className: 'do', hidden: !needs && f.state !== 'failed' }, save, canKeep && h('label', {}, keep, ' Remember for next time'));
   const box = h('div', { className: 'q' + (needs ? ' needs' : '') },
-    h('label', { className: 'name', htmlFor: id }, f.label || 'Untitled question', needs && f.required ? h('span', { className: 'req' }, ' required') : null),
-    input, note && h('p', { className: 'note' + (f.state === 'failed' ? ' bad' : '') }, note), read && row);
-  box.addEventListener('input', e => { if (e.target !== remember) { dirty.add(f.uid); row.hidden = false; } });
+    h('label', { className: 'name', htmlFor: id }, f.label || 'Untitled question', needs && f.required && h('span', { className: 'req' }, ' required')),
+    input, note && h('p', { className: 'note' + (f.state === 'failed' ? ' bad' : '') }, note), read && line);
+  box.addEventListener('input', e => { if (e.target !== keep) { dirty.add(f.uid); line.hidden = false; } });
   return box;
 }
-const dirty = new Set();
 
-function sheet(job) {
-  const need = [], check = [], fine = [], blank = [];
-  for (const f of job.fields) {
-    if (f.state === 'failed' || (f.required && f.state !== 'filled')) need.push(f);
-    else if (f.state !== 'filled') blank.push(f);
-    else if (CHECK[f.basis]) check.push(f);
-    else fine.push(f);
-  }
-  const part = (title, why, list, open, needs) => {
-    if (!list.length) return null;
-    const rows = list.map(f => question(job, f, needs));
-    return open ? h('section', { className: 'group' }, h('h3', {}, title), h('p', { className: 'why' }, why), rows)
-      : h('details', { className: 'group' }, h('summary', {}, `${title} (${list.length})`), rows);
-  };
-  return [part('Needs you', 'Answer here and press Put in form, or answer in the form itself.', need, true, true),
-    part('Check these', 'Written or worked out for you. Edit anything, then press Put in form.', check, true, false),
-    part('Filled in', '', fine, false, false),
-    part('Left blank', '', blank, false, false)];
+// ----------------------------------------------------------------- applied
+function drawApplied() {
+  const done = jobs.filter(j => j.status === 'submitted').sort((a, b) => (b.applied || b.updated) - (a.applied || a.updated));
+  const stamp = 'applied' + done.map(j => j.id).join();
+  if (stamp === drawn) return;
+  drawn = stamp;
+  const week = done.filter(j => (j.applied || j.updated) > Date.now() / 1000 - 7 * 86400).length;
+  main.replaceChildren(h('div', { className: 'page' }, h('div', {}, h('h2', {}, 'Applied'),
+    done.length ? h('div', { className: 'count' }, h('div', {}, h('b', {}, done.length), h('span', {}, 'in total')), h('div', {}, h('b', {}, week), h('span', {}, 'in the last 7 days')))
+      : h('p', { className: 'sub' }, 'Applications you submit show up here.'),
+    h('section', {}, done.map(j => h('div', { className: 'app' }, h('b', {}, j.company), h('a', { href: j.url, target: '_blank', rel: 'noopener noreferrer' }, j.title),
+      h('span', { className: 'meta' }, new Date((j.applied || j.updated) * 1000).toLocaleDateString([], { month: 'short', day: 'numeric' })),
+      h('button', { className: 'link', onclick: attempt(() => remove(j)) }, 'Remove')))))));
 }
 
-function drawDetail(job) {
-  const box = $('.detail');
-  if (!box) return;
-  const b = (label, name, cls, key) => h('button', { className: 'btn' + (cls ? ' ' + cls : ''), onclick: act(job.id, name) }, label, key && h('kbd', {}, key));
-  const s = job.status, live = job.tab_open;
-  const show = live && h('button', { className: 'btn main', onclick: act(job.id, 'show') }, s === 'login' ? 'Open sign-in tab' : 'Open filled form');
-  const buttons = {
-    opened: [],
-    queued: [b('Stop', 'stop')], filling: [show, b('Stop', 'stop')], login: [show, b('Stop', 'stop')],
-    needs_you: [show, live && b('Keep filling', 'continue'), b('Fill again', 'refill'), b('I submitted it', 'submitted'), b('No, remove it', 'no')],
-    ready: [show, b('I submitted it', 'submitted'), !live && b('Fill again', 'refill', 'main'), b('No, remove it', 'no')],
-    error: [b('Fill again', 'refill', 'main'), show, b('No, remove it', 'no')],
-    submitted: [b('Move back to queue', 'reopen')], skipped: [b('Move back to queue', 'reopen')],
-  }[s];
-  const top = shownFor === job.id ? box.scrollTop : 0;
-  shownFor = job.id;
-  box.replaceChildren(
-    h('p', { className: 'back' }, h('a', { href: '#queue' }, 'Back to queue')),
-    h('h2', {}, job.title),
-    h('p', { className: 'meta' }, [job.company, (job.locations || []).join(' / ')].filter(Boolean).join(', ')),
-    h('p', { className: 'meta' }, h('a', { href: job.url, target: '_blank', rel: 'noopener noreferrer' }, `See it on ${job.host}`)),
-    job.closed ? h('p', { className: 'status error' }, 'This posting looks closed.') : '',
-    job.message ? h('p', { className: 'status ' + s }, job.message) : '',
-    buttons.length ? h('div', { className: 'actions' }, buttons) : '',
-    ...(job.fields.length ? sheet(job).filter(Boolean) : []),
-    !job.fields.length ? h('div', { className: 'desc' }, job.description || (job.looked_up ? 'No preview for this site. Use the link above to read the posting.' : 'Loading the posting\u2026')) : '',
-    s === 'opened' ? h('div', { className: 'actions bar' },
-      h('button', { className: 'btn main', onclick: attempt(() => decide(true)) }, 'Yes, fill it in', h('kbd', {}, 'Y')),
-      h('button', { className: 'btn', onclick: attempt(() => decide(false)) }, 'No, remove it', h('kbd', {}, 'N'))) : '');
-  box.scrollTop = top;
-}
-let shownFor = null;
-
-function drawQueue() {
-  main.replaceChildren(h('div', { className: 'split' + (current ? ' open' : '') }, h('div', { className: 'list' }), h('div', { className: 'detail' })));
-  shownStamp = ''; shownFor = null;
-  drawList();
-}
-
-async function poll(force) {
-  let st;
-  try { st = await api('/api/state'); } catch { $('#banner').hidden = false; $('#banner').textContent = 'The autofill app isn\u2019t running. Open autofill/start.command, then reload this page.'; return; }
-  jobs = st.jobs;
-  const banner = $('#banner');
-  banner.hidden = !st.missing.length;
-  banner.replaceChildren(`Before the first fill, add your ${st.missing.join(', ')} in `, h('a', { href: '#profile' }, 'Profile'), '.');
-  if (tab !== 'queue') return;
-  drawList();
-  if (!current) {
-    const first = ordered()[0];
-    if (first && innerWidth > 760) { current = first.id; drawList(); }
-    else { const d = $('.detail'); if (d) d.replaceChildren(); return; }
-  }
-  const j = jobs.find(x => x.id === current);
-  if (!j) { current = null; return; }
-  const stamp = j.id + j.updated + j.status;
-  if (!force && (stamp === shownStamp || dirty.size)) return;
-  if (dirty.size && stamp === shownStamp) return;
-  const full = await api('/api/job/' + j.id);
-  if (full.id !== current) return;
-  shownStamp = stamp;
-  drawDetail(full);
-}
-
-// ----------------------------------------------------------------- browse
-async function drawBrowse() {
-  const data = roles && Date.now() - roles.when < 60000 ? roles : Object.assign(await api('/api/browse'), { when: Date.now() });
-  roles = data;
-  if (tab !== 'browse') return;
-  const list = h('div', {});
-  const fill = () => {
-    if (/^https?:\/\/\S+$/i.test(roleFilter.trim())) {
-      const url = roleFilter.trim();
-      list.replaceChildren(h('div', { className: 'actions' }, h('button', { className: 'btn main', onclick: attempt(async () => {
-        const r = await api('/api/browse/add', { url }); roleFilter = ''; location.hash = 'job=' + r.id;
-      }) }, 'Add this link to the queue')));
-      return;
-    }
-    const words = roleFilter.toLowerCase().split(/\s+/).filter(Boolean);
-    const hits = data.roles.filter(r => { const t = [r.company, r.title, ...r.locations].join(' ').toLowerCase(); return words.every(w => t.includes(w)); });
-    list.replaceChildren(h('p', { className: 'meta' }, `${hits.length} open roles` + (hits.length > 200 ? ', newest 200 shown' : '') + (data.at ? `, checked ${ago(data.at)}` : '')),
-      ...hits.slice(0, 200).map(r => {
-        const add = h('button', { className: 'btn', disabled: !!r.status, onclick: attempt(async () => {
-          await api('/api/browse/add', r); r.status = 'opened'; add.disabled = true; add.textContent = 'In queue';
-        }) }, r.status ? (r.status === 'submitted' ? 'Submitted' : 'In queue') : 'Add to queue');
-        return h('div', { className: 'role' }, h('div', {}, h('b', {}, r.company), ' ', h('a', { href: r.url, target: '_blank', rel: 'noopener noreferrer' }, r.title),
-          h('div', { className: 'sub' }, [r.locations.join(' / '), r.posted && ago(r.posted)].filter(Boolean).join(', '))), add);
-      }));
-  };
-  const box = h('input', { type: 'text', className: 'search', placeholder: 'Filter by company, role or city, or paste a job link', 'aria-label': 'Filter roles', value: roleFilter,
-    oninput: () => { roleFilter = box.value; fill(); } });
-  main.replaceChildren(h('div', { className: 'page' }, box, list, !data.roles.length && h('p', { className: 'empty' }, 'Checking every career board. The first time takes about a minute.')));
-  fill();
-  if (data.busy) setTimeout(() => { if (tab === 'browse' && document.activeElement !== box) { roles = null; drawBrowse(); } }, 5000);
-}
-
-// ---------------------------------------------------------------- profile
+// ----------------------------------------------------------------- profile
 async function drawProfile() {
   const p = await api('/api/profile');
   if (tab !== 'profile') return;
-  const inputs = {};
-  const groups = [...new Set(p.fields.map(f => f.group))];
+  const inputs = {}, groups = [...new Set(p.fields.map(f => f.group))], at = ($('.page') || {}).scrollTop || 0;
   const one = f => {
     const v = p.values[f.key] || '';
     inputs[f.key] = f.choices ? h('select', {}, f.choices.map(c => h('option', { value: c, selected: c === v }, c || 'Leave for me')))
@@ -253,51 +344,86 @@ async function drawProfile() {
   inputs.cover_letter = h('select', {}, [['when_offered', 'Whenever a form has a spot for one'], ['when_required', 'Only when required'], ['never', 'Never']]
     .map(([v, t]) => h('option', { value: v, selected: p.values.cover_letter === v }, t)));
   const terms = h('input', { type: 'checkbox', checked: p.values.accept_terms });
-  const save = async () => { await api('/api/profile', Object.fromEntries([...Object.entries(inputs).map(([k, el]) => [k, el.value]), ['accept_terms', terms.checked]])); };
-  const file = h('input', { type: 'file', accept: '.pdf,.doc,.docx', onchange: attempt(async () => {
+  const save = () => api('/api/profile', Object.fromEntries([...Object.entries(inputs).map(([k, el]) => [k, el.value]), ['accept_terms', terms.checked]]));
+  const file = h('input', { type: 'file', accept: '.pdf,.doc,.docx', hidden: true, onchange: attempt(async () => {
     const f = new FormData(); f.append('file', file.files[0]);
-    await save(); await api('/api/resume', f); toast('Resume saved'); drawProfile(); poll();
+    await save(); await api('/api/resume', f); toast('Resume saved'); drawProfile(); tick();
   }) });
   const scan = h('button', { className: 'btn', onclick: attempt(async () => {
     scan.disabled = true; scan.textContent = 'Reading\u2026';
-    try { await save(); const r = await api('/api/resume/read', {}); toast(r.found.length ? `Filled ${r.found.length} blanks. Check them below` : 'Nothing new found'); } finally { drawProfile(); poll(); }
+    try { await save(); const r = await api('/api/resume/read', {}); toast(r.found.length ? `Filled ${r.found.length} blanks. Check them below` : 'Nothing new found'); } finally { drawProfile(); tick(); }
   }) }, 'Fill blanks from resume');
-  main.replaceChildren(h('div', { className: 'page' },
-    h('h2', {}, 'Resume'),
-    h('p', { className: 'meta' }, p.resume ? `Using ${p.resume}` : 'This is attached to every application.'),
-    h('div', { className: 'actions' }, file, p.resume && scan),
-    ...groups.flatMap(g => [h('h2', {}, g), g === 'Voluntary questions' ? h('p', { className: 'meta' }, 'Used only when a form asks. Write "Decline to answer" to always decline.') : '',
-      h('div', { className: 'grid' }, p.fields.filter(f => f.group === g).map(one))]),
-    h('h2', {}, 'Sign-ins'),
-    h('p', { className: 'meta' }, 'Greenhouse, Ashby and Lever need no account. Each company\u2019s Workday has its own, so the first time you apply to one, sign in or create the account in the autofill browser and let Chrome save the password. It stays signed in after that.'),
-    h('div', { className: 'actions' }, h('button', { className: 'btn', onclick: attempt(() => api('/api/browser', {})) }, 'Open the autofill browser')),
-    h('h2', {}, 'Written answers'),
-    h('div', { className: 'stack' },
+  const set = (title, why, ...body) => h('section', { className: 'set' }, h('div', {}, h('h3', {}, title), why && h('p', { className: 'sub' }, why)), h('div', {}, body));
+  main.replaceChildren(h('div', { className: 'page' }, h('div', {},
+    h('h2', {}, 'Profile'), h('p', { className: 'sub' }, 'Forms are filled in from what you put here. It\u2019s saved only on this Mac.'),
+    set('Resume', 'Attached to every application.', p.resume && h('p', { className: 'file' }, p.resume),
+      h('div', { className: 'acts' }, file, h('button', { className: p.resume ? 'btn' : 'btn main', onclick: () => file.click() }, p.resume ? 'Replace' : 'Upload resume'), p.resume && scan)),
+    groups.map(g => set(g, g === 'Voluntary questions' && 'Used only when a form asks. Write "Decline to answer" to always decline.', h('div', { className: 'grid' }, p.fields.filter(f => f.group === g).map(one)))),
+    set('Written answers', 'You approve every draft before it\u2019s sent.', h('div', { className: 'stack' },
       h('label', {}, 'Notes for drafts: what you like working on, projects you would mention, how you want to sound', inputs.about),
       h('label', {}, 'Draft a cover letter', inputs.cover_letter),
-      h('label', { className: 'tick' }, terms, h('span', {}, 'Accept privacy, terms and "I certify" statements for me. Off means those are left for you to read. You are still the one who submits.'))),
-    h('div', { className: 'savebar' }, h('button', { className: 'btn main', onclick: attempt(async () => { await save(); toast('Saved'); poll(); }) }, 'Save profile')),
-    p.answers.length ? h('h2', {}, 'Remembered answers') : '',
-    ...p.answers.map(a => h('div', { className: 'memory' }, h('div', {}, h('div', {}, a.label), h('div', { className: 'a' }, a.answer)),
-      h('button', { className: 'link', onclick: attempt(async () => { await api('/api/forget', { question: a.question }); drawProfile(); }) }, 'Forget')))));
+      h('label', { className: 'tick' }, terms, h('span', {}, 'Accept privacy, terms and "I certify" statements for me. Off means those are left for you to read. You are still the one who submits.')))),
+    set('Sign-ins', 'Greenhouse, Ashby and Lever need no account. Each company\u2019s Workday has its own: sign in once, let Chrome save the password, and it stays signed in.',
+      h('div', { className: 'acts' }, btn('Open the autofill browser', () => api('/api/browser', {})))),
+    p.answers.length ? set('Remembered answers', 'Reused whenever a form asks the same question.', p.answers.map(a => h('div', { className: 'mem' }, h('div', {}, h('span', {}, a.label), h('div', {}, a.answer)),
+      h('button', { className: 'link', onclick: attempt(async () => { await api('/api/forget', { question: a.question }); drawProfile(); }) }, 'Forget')))) : '',
+    h('div', { className: 'save' }, btn('Save profile', async () => { await save(); toast('Saved'); tick(); }, 'main')))));
+  $('.page').scrollTop = at;
 }
 
-// ---------------------------------------------------------------- routing
-function route() {
-  const hash = location.hash.slice(1);
-  dirty.clear();
-  if (hash.startsWith('job=')) { tab = 'queue'; current = hash.slice(4); }
-  else { tab = ['browse', 'profile'].includes(hash) ? hash : 'queue'; if (hash === 'queue' && innerWidth <= 760) current = null; }
-  document.querySelectorAll('nav a').forEach(a => a.dataset.tab === tab ? a.setAttribute('aria-current', 'page') : a.removeAttribute('aria-current'));
-  if (tab === 'queue') { drawQueue(); poll(true); }
-  if (tab === 'browse') { main.replaceChildren(h('div', { className: 'page' }, h('p', { className: 'meta' }, 'Loading\u2026'))); attempt(drawBrowse)(); }
-  if (tab === 'profile') attempt(drawProfile)();
+// ----------------------------------------------------------------- running
+async function tick(force) {
+  const before = new Map(jobs.map(j => [j.id, j.status]));
+  try { const st = await api('/api/state'); jobs = st.jobs; missing = st.missing; down = false; } catch { down = true; }
+  const banner = $('#banner');
+  banner.hidden = !down && !missing.length;
+  banner.replaceChildren(...(down ? ['The autofill app isn\u2019t running. Open autofill/install.command to turn it on, then reload this page.']
+    : [`Before the first fill, add your ${missing.join(', ')} in `, h('a', { href: '#profile' }, 'Profile'), '.']));
+  if (down) return;
+  for (const j of jobs) if (j.status === 'submitted' && ['ready', 'needs_you'].includes(before.get(j.id))) toast(`${j.company} moved to Applied`);
+  const q = waiting().length, hot = jobs.filter(j => ['needs_you', 'login', 'ready', 'error'].includes(j.status)).length;
+  $('#n-queue').textContent = q || ''; $('#n-queue').className = hot ? 'hot' : '';
+  $('#n-applied').textContent = jobs.length - q || '';
+  document.title = hot ? `(${hot}) Internships` : 'Internships';
+  if (tab === 'alerts') listAlerts();
+  if (tab === 'queue') {
+    if (picked && !jobs.some(j => j.id === picked)) { picked = null; dirty.clear(); }
+    if (!picked && innerWidth > 860) picked = (ordered()[0] || {}).id || null;
+    $('.split').classList.toggle('open', !!picked);
+    listQueue();
+  }
+  if (tab === 'applied') drawApplied(); else if (tab !== 'profile') await detail(force === true && !dirty.size);
 }
-addEventListener('hashchange', route);
+function route() {
+  const [name, id] = location.hash.slice(1).split('/');
+  dirty.clear(); drawn = ''; listed = '';
+  if (tab === 'alerts' && name !== 'alerts' && feed.roles.length) localStorage.seen = feed.roles[0].at;
+  tab = ['queue', 'applied', 'profile'].includes(name) ? name : 'alerts';
+  picked = tab === 'queue' && id ? id : null;
+  document.querySelectorAll('.top a').forEach(a => a.dataset.tab === tab ? a.setAttribute('aria-current', 'page') : a.removeAttribute('aria-current'));
+  ({ alerts: drawAlerts, queue: drawQueue, applied: drawApplied, profile: attempt(drawProfile) })[tab]();
+}
+function step(by) {
+  const ids = tab === 'alerts' ? hits().map(keyOf) : ordered().map(j => j.id);
+  const i = ids.indexOf(picked), next = ids[i < 0 ? 0 : Math.min(ids.length - 1, Math.max(0, i + by))];
+  if (!next || next === picked) return;
+  if (tab === 'alerts' && ids.indexOf(next) >= limit) limit += 120;
+  pick(next);
+  const el = $('.row[aria-current]');
+  if (el) el.scrollIntoView({ block: 'nearest' });
+}
 addEventListener('keydown', e => {
-  if (e.metaKey || e.ctrlKey || e.altKey || /INPUT|TEXTAREA|SELECT/.test(e.target.tagName) || tab !== 'queue') return;
-  if (e.key === 'y' || e.key === 'n') attempt(() => decide(e.key === 'y'))();
+  if (e.metaKey || e.ctrlKey || e.altKey || !['alerts', 'queue'].includes(tab)) return;
+  const typing = /INPUT|TEXTAREA|SELECT/.test(e.target.tagName);
+  if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { if (typing && e.target.id !== 'find') return; e.preventDefault(); if (typing) e.target.blur(); return step(e.key === 'ArrowDown' ? 1 : -1); }
+  if (typing) return;
+  if (e.key === '/' && $('#find')) { e.preventDefault(); return $('#find').focus(); }
+  const key = { y: 'f', n: 'r' }[e.key] || e.key;
+  const b = [...document.querySelectorAll('.acts [data-key]')].find(x => x.dataset.key.toLowerCase() === key);
+  if (b) b.click();
 });
+addEventListener('hashchange', () => { route(); tick(true); });
 route();
-poll();
-setInterval(() => { if (!document.hidden) poll(); }, 2000);
+tick(true).then(loadFeed).then(() => tick()).catch(() => {});
+setInterval(() => { if (!document.hidden) tick(); }, 2000);
+setInterval(() => { if (!document.hidden) loadFeed().catch(() => {}); }, 15000);

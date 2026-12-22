@@ -1,0 +1,497 @@
+"""Runs applications in a dedicated Chrome window and stops before Submit."""
+
+import asyncio
+import logging
+import re
+import subprocess
+import time
+
+from playwright.async_api import Browser, Error as PWError, Page, async_playwright
+
+from . import answers, config, filler, letter, policy, postings, profile as profile_mod
+from .store import Store
+
+log = logging.getLogger("engine")
+
+CLOSED = re.compile(r"no longer (available|accepting|open|active)|position has been filled|job (posting )?(is|has been) (closed|removed)|"
+                    r"page (you.re looking for )?(doesn.t|does not) exist|job not found", re.I)
+NEXT_BUTTON = ('[data-automation-id="pageFooterNextButton"], [data-automation-id="bottom-navigation-next-button"], '
+               '[data-automation-id="continueButton"]')
+WD_LOGIN = '[data-automation-id="signInSubmitButton"], [data-automation-id="createAccountSubmitButton"], input[type="password"]'
+WD_STEP = '[data-automation-id="progressBarActiveStep"]'
+WD_ERROR = '[data-automation-id="errorBanner"], [data-automation-id="errorMessage"], [data-automation-id="inputAlert"]'
+LOGIN_WAIT = 30 * 60  # seconds
+RESUME_PARSE_MS = 3500  # many sites read the resume and pre-fill other boxes
+
+
+class Stop(Exception):
+    """Ends a run with a status the dashboard shows."""
+
+    def __init__(self, status: str, message: str):
+        super().__init__(message)
+        self.status, self.message = status, message
+
+
+class Engine:
+    def __init__(self, store: Store):
+        self.store = store
+        self.browser: Browser | None = None
+        self.pw = None
+        self.pages: dict[str, Page] = {}
+        self.tasks: dict[str, asyncio.Task] = {}
+        self.locks: dict[str, asyncio.Lock] = {}
+        self.slots = asyncio.Semaphore(2)
+        self.launch_lock = asyncio.Lock()
+        # Anything mid-run when the app last stopped can simply be retried.
+        for job in store.list():
+            if job["status"] in ("queued", "filling", "login"):
+                store.set(job["id"], status="error", message="Interrupted by a restart. Press Fill again")
+
+    # ---------------------------------------------------------------- browser
+
+    async def connect(self) -> Browser:
+        """Attach to the dedicated Chrome, starting it if needed. It runs on its
+        own, so filled-in tabs survive this app restarting."""
+        async with self.launch_lock:
+            if self.browser and self.browser.is_connected():
+                return self.browser
+            self.pages.clear()
+            self.pw = self.pw or await async_playwright().start()
+            port_file = config.CHROME_DIR / "DevToolsActivePort"
+            for attempt in range(2):
+                if port_file.exists():
+                    try:
+                        port = int(port_file.read_text().split()[0])
+                        self.browser = await self.pw.chromium.connect_over_cdp(f"http://127.0.0.1:{port}", timeout=5000)
+                        await self._readopt()
+                        return self.browser
+                    except (PWError, ValueError, IndexError, OSError):
+                        port_file.unlink(missing_ok=True)
+                if attempt:
+                    break
+                args = [config.CHROME, f"--user-data-dir={config.CHROME_DIR}", "--remote-debugging-port=0",
+                        "--no-first-run", "--no-default-browser-check",
+                        "--disable-background-timer-throttling", "--disable-renderer-backgrounding",
+                        "--disable-backgrounding-occluded-windows"]
+                if config.HEADLESS:
+                    args.append("--headless=new")
+                subprocess.Popen(args + ["about:blank"], start_new_session=True,
+                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                for _ in range(75):
+                    await asyncio.sleep(0.2)
+                    if port_file.exists() and port_file.read_text().strip():
+                        break
+            raise Stop("error", "Couldn't start the autofill Chrome window")
+
+    @staticmethod
+    async def _target(page: Page) -> str:
+        cdp = await page.context.new_cdp_session(page)
+        try:
+            return (await cdp.send("Target.getTargetInfo"))["targetInfo"]["targetId"]
+        finally:
+            await cdp.detach()
+
+    async def _readopt(self) -> None:
+        """Match open tabs back to their jobs after a restart."""
+        tabs = {}
+        for ctx in self.browser.contexts:
+            for page in ctx.pages:
+                try:
+                    tabs[await self._target(page)] = page
+                except PWError:
+                    continue
+        for job in self.store.list():
+            if job.get("target") in tabs:
+                self.pages[job["id"]] = tabs[job["target"]]
+
+    async def page_for(self, jid: str) -> Page | None:
+        try:
+            await self.connect()
+        except Stop:
+            return None
+        page = self.pages.get(jid)
+        return page if page and not page.is_closed() else None
+
+    async def _new_page(self, jid: str) -> Page:
+        browser = await self.connect()
+        page = await browser.contexts[0].new_page()
+        self.pages[jid] = page
+        self.store.set(jid, target=await self._target(page))
+        return page
+
+    async def show(self, jid: str) -> bool:
+        """Bring this job's tab to the front."""
+        page = await self.page_for(jid)
+        if not page:
+            return False
+        await page.bring_to_front()
+        await self._activate()
+        return True
+
+    async def show_browser(self) -> None:
+        browser = await self.connect()
+        pages = browser.contexts[0].pages
+        await (pages[-1] if pages else await browser.contexts[0].new_page()).bring_to_front()
+        await self._activate()
+
+    @staticmethod
+    async def _activate() -> None:
+        """Make the autofill Chrome the frontmost app. It's a second copy of
+        Chrome, so it has to be picked by process, not by name."""
+        if not config.HEADLESS:
+            script = ("ObjC.import('AppKit'); function run(argv){const dir=argv[0];"
+                      "const app=Application.currentApplication(); app.includeStandardAdditions=true;"
+                      "const pid=app.doShellScript(\"/bin/ps -axo pid=,command= | /usr/bin/grep -F -- '--user-data-dir=\"+dir+\"' | "
+                      "/usr/bin/grep -v -e grep -e '--type=' | /usr/bin/awk '{print $1; exit}'\");"
+                      "const a=$.NSRunningApplication.runningApplicationWithProcessIdentifier(parseInt(pid)); a.activateWithOptions(3);}")
+            await asyncio.to_thread(subprocess.run, ["/usr/bin/osascript", "-l", "JavaScript", "-e", script, str(config.CHROME_DIR)],
+                                    capture_output=True, timeout=10)
+
+    async def close(self, jid: str) -> None:
+        page = self.pages.pop(jid, None)
+        if page and not page.is_closed():
+            await page.close()
+
+    # ------------------------------------------------------------------- runs
+
+    def busy(self, jid: str) -> bool:
+        return jid in self.tasks and not self.tasks[jid].done()
+
+    def start(self, jid: str, resume: bool = False) -> None:
+        """Begin filling (or, with resume, carry on in the open tab)."""
+        if self.busy(jid):
+            return
+        self.store.set(jid, status="queued", message="Waiting to start")
+        self.tasks[jid] = asyncio.create_task(self._run(jid, resume))
+
+    def cancel(self, jid: str) -> None:
+        if self.busy(jid):
+            self.tasks[jid].cancel()
+
+    async def _run(self, jid: str, resume: bool) -> None:
+        async with self.slots:
+            page = None
+            try:
+                missing = profile_mod.missing_basics(profile_mod.load())
+                if missing:
+                    raise Stop("opened", f"Add your {', '.join(missing)} in Profile first, then press Yes")
+                job = self.store.get(jid)
+                self.store.set(jid, status="filling", message="Opening the application")
+                page = await self.page_for(jid) if resume else None
+                if resume and not page:
+                    raise Stop("error", "That tab was closed. Press Fill again")
+                if not page:
+                    await self.close(jid)
+                    page = await self._new_page(jid)
+                    self.store.set(jid, fields=[], cost=0)
+                    info = postings.parse(job["url"])
+                    await page.goto(info["apply_url"], wait_until="domcontentloaded", timeout=45000)
+                if postings.parse(page.url)["ats"] == "workday" or await self._is_workday(page):
+                    await self._workday(jid, page)
+                else:
+                    await self._single(jid, page)
+            except Stop as s:
+                self.store.set(jid, status=s.status, message=s.message)
+                if s.status in ("needs_you", "ready"):
+                    self._notify(jid, s.message)
+            except asyncio.CancelledError:
+                raise
+            except (PWError, OSError) as e:
+                log.exception("Run failed for %s", jid)
+                self.store.set(jid, status="error", message="The page didn't cooperate: " + str(e).split("\n")[0][:160])
+            except Exception:
+                log.exception("Run failed for %s", jid)
+                self.store.set(jid, status="error", message="Something broke while filling. Details are in the log")
+            finally:
+                if page and not page.is_closed():
+                    await filler.guard(page, False)  # hand the form over to you
+
+    def _notify(self, jid: str, message: str) -> None:
+        if config.HEADLESS:
+            return
+        job = self.store.get(jid)
+        script = "on run argv\ndisplay notification (item 2 of argv) with title (item 1 of argv)\nend run"
+        subprocess.Popen(["/usr/bin/osascript", "-e", script, f"{job['company']}: {job['title']}"[:120], message[:200]],
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+    async def _body(self, page: Page) -> str:
+        parts = []
+        for f in filler.frames(page):
+            try:
+                parts.append(await f.evaluate("() => document.body ? document.body.innerText.slice(0, 40000) : ''"))
+            except PWError:
+                continue
+        return "\n".join(parts)
+
+    async def _wait_for_form(self, page: Page, seconds: float = 12) -> list[dict]:
+        """Wait until the number of questions stops changing."""
+        last, end = -1, time.monotonic() + seconds
+        fields: list[dict] = []
+        while time.monotonic() < end:
+            fields = await filler.extract(page)
+            if fields and len(fields) == last:
+                return fields
+            last = len(fields)
+            await page.wait_for_timeout(700)
+        return fields
+
+    # ------------------------------------------------------- one page of form
+
+    async def _fill_page(self, jid: str, page: Page, section: str = "") -> list[dict]:
+        """Answer everything on the current page. Returns its field records."""
+        await filler.guard(page, True)
+        job = self.store.get(jid)
+        saved = job.get("edits") or {}
+        old = [f for f in job.get("fields") or [] if f.get("section", "") != section]
+        records: dict[str, dict] = {}
+        attached = set()
+
+        workday = await self._is_workday(page)
+        for _ in range(3):  # answering can reveal follow-up questions
+            fields = await filler.extract(page)
+            if workday:  # its resume box is only labelled "Upload a file"
+                path = profile_mod.resume_path()
+                already = bool(path) and path.name in await self._body(page)
+                for f in fields:
+                    if f["kind"] == "file" and policy.classify(f)[0] == "file":
+                        f["name"] += " resume"
+                        f["value"] = path.name if already else f["value"]
+            resumes = [f for f in fields if policy.classify(f)[0] == "resume" and f["uid"] not in attached and not f["value"]]
+            if resumes and (path := profile_mod.resume_path()):
+                # First, because many sites parse it and pre-fill other boxes.
+                self.store.set(jid, message="Attaching your resume")
+                for f in resumes:
+                    ok, note = await filler.fill(page, f, [str(path)])
+                    attached.add(f["uid"])
+                    records[f["uid"]] = f | {"answer": [path.name], "state": "filled" if ok else "failed", "basis": "profile", "note": note}
+                await page.wait_for_timeout(RESUME_PARSE_MS)
+                await filler.guard(page, True)
+                fields = [f for f in await filler.extract(page) if not (workday and f["kind"] == "file")]
+            fresh = [f for f in fields if f["uid"] not in records]
+            if not fresh:
+                break
+            self.store.set(jid, message=f"Reading {len(fresh)} questions")
+            for f in fresh:
+                if f["kind"] in ("combobox", "listbox") and not f["value"]:
+                    f["options"] = await filler.read_options(page, f)
+            await filler.extract(page)
+            decided, cost = await answers.decide(fresh, job, self.store.answers(), saved, await self._body(page))
+            self.store.set(jid, message=f"Filling {len(fresh)} questions", cost=(self.store.get(jid).get("cost") or 0) + cost)
+            for f in fresh:
+                d = decided[f["uid"]]
+                rec = f | {"answer": d["values"], "basis": d["basis"], "note": d["note"], "state": "blank"}
+                if d["values"] and d["basis"] == "prefilled":
+                    rec["state"] = "filled"
+                elif d["values"]:
+                    ok, note = await self._put(jid, page, rec, d["values"])
+                    rec["state"], rec["note"] = ("filled", d["note"]) if ok else ("failed", note)
+                records[f["uid"]] = rec
+        out = []
+        for rec in records.values():
+            rec["section"] = section
+            rec["options"] = rec.get("options", [])[:300]
+            if rec["kind"] == "file" and rec["state"] == "blank" and not rec["required"]:
+                continue
+            out.append(rec)
+        self.store.set(jid, fields=old + out)
+        return out
+
+    async def _put(self, jid: str, page: Page, rec: dict, values: list[str]) -> tuple[bool, str]:
+        """Fill one record; cover letters may need typing into a box or a PDF."""
+        if rec["kind"] == "file" and rec.get("category") == "cover_letter":
+            if rec.get("manual"):
+                box = await filler.find(page, rec["uid"])
+                button = box.locator("xpath=ancestor::*[.//button[normalize-space()='Enter manually']][1]").get_by_role("button", name="Enter manually")
+                if await button.count():
+                    await filler.click(button.first)
+                    area = page.locator("textarea[id*=cover_letter], textarea[name*=cover_letter]").first
+                    for frame in filler.frames(page):
+                        candidate = frame.locator("textarea[id*=cover_letter], textarea[name*=cover_letter]")
+                        if await candidate.count():
+                            area = candidate.first
+                    await area.fill(values[0], timeout=4000)
+                    return True, ""
+            p = profile_mod.load()
+            contact = "  |  ".join(x for x in (p["email"], p["phone"], p["linkedin"]) if x)
+            path = await asyncio.to_thread(letter.render, values[0], f"{p['first_name']} {p['last_name']}", contact, config.FILES_DIR / "letters" / jid)
+            return await filler.fill(page, rec, [str(path)])
+        return await filler.fill(page, rec, values)
+
+    @staticmethod
+    def _waiting(fields: list[dict]) -> list[dict]:
+        return [f for f in fields if f["required"] and f["state"] != "filled"]
+
+    # --------------------------------------------------- ordinary application
+
+    async def _single(self, jid: str, page: Page) -> None:
+        fields = await self._wait_for_form(page)
+        if len(fields) < 3:
+            if CLOSED.search((await self._body(page))[:3000]):
+                raise Stop("error", "This posting looks closed")
+            href = await self._apply_link(page)
+            if href:
+                await page.goto(href, wait_until="domcontentloaded", timeout=45000)
+                if await self._is_workday(page):
+                    return await self._workday(jid, page)
+                fields = await self._wait_for_form(page)
+        if not fields:
+            raise Stop("needs_you", "Get to the application form in the open tab (sign in or press Apply), then press Keep filling")
+        done = await self._fill_page(jid, page, await page.title())
+        waiting = self._waiting(done)
+        more = await self._has_next(page)
+        if waiting:
+            raise Stop("needs_you", f"{len(waiting)} required question{'s' if len(waiting) > 1 else ''} left for you" +
+                       (", then press Next in the form and Keep filling here" if more else ""))
+        if more:
+            raise Stop("needs_you", "This page is filled. Press Next in the form, then Keep filling here")
+        raise Stop("ready", "Filled in. Review it and submit")
+
+    async def _apply_link(self, page: Page) -> str | None:
+        """An <a> to the form. Buttons are left alone: on an unknown site an
+        Apply button might send something."""
+        for link in await page.locator("a[href]").all():
+            try:
+                text = (await link.inner_text(timeout=500)).strip()
+                if re.fullmatch(r"apply( now| here| online| for this (job|position|role))?\W*", text, re.I) and await link.is_visible():
+                    href = await link.evaluate("e => e.href")
+                    if href.startswith("https://") and href.split("#")[0] != page.url.split("#")[0]:
+                        return href
+            except PWError:
+                continue
+        return None
+
+    async def _has_next(self, page: Page) -> bool:
+        for f in filler.frames(page):
+            try:
+                for b in await f.get_by_role("button", name=re.compile(r"^(next|continue|save (and|&) continue|next step)\W*$", re.I)).all():
+                    if await b.is_visible():
+                        return True
+            except PWError:
+                continue
+        return False
+
+    # ---------------------------------------------------------------- workday
+
+    async def _is_workday(self, page: Page) -> bool:
+        return bool(re.search(r"myworkday(jobs|site)\.com", page.url))
+
+    async def _visible(self, page: Page, selector: str) -> bool:
+        for el in await page.locator(selector).all():
+            if await el.is_visible():
+                return True
+        return False
+
+    async def _workday(self, jid: str, page: Page) -> None:
+        await page.wait_for_timeout(1500)
+        for _ in range(25):  # page shell renders late
+            if await self._visible(page, f"{NEXT_BUTTON}, {WD_LOGIN}, [data-automation-id=autofillWithResume], [data-automation-id=applyManually]"):
+                break
+            if CLOSED.search((await self._body(page))[:3000]):
+                raise Stop("error", "This posting looks closed")
+            await page.wait_for_timeout(600)
+        for choice in ("autofillWithResume", "applyManually"):
+            button = page.locator(f"[data-automation-id={choice}]")
+            if await button.count() and await button.first.is_visible():
+                await button.first.click()
+                await page.wait_for_timeout(2500)
+                break
+
+        done: list[dict] = []
+        for _ in range(15):
+            await self._workday_login(jid, page)
+            section = await self._workday_step(page)
+            button = await self._workday_next(page)
+            if not button:
+                raise Stop("needs_you", "Couldn't find the next step. Continue in the open tab, then press Keep filling")
+            label = (await button.inner_text()).strip()
+            if filler.SUBMIT.search(label) or re.fullmatch(r"review", section, re.I):
+                raise Stop("ready", "On the Review page. Check it and submit")
+            self.store.set(jid, message=f"Workday: {section or 'filling'}")
+            done = await self._fill_page(jid, page, section)
+            waiting = self._waiting(done)
+            if waiting:
+                raise Stop("needs_you", f"{section or 'This step'}: {len(waiting)} required question{'s' if len(waiting) > 1 else ''} left for you, then press Keep filling")
+            before = (section, await self._body(page))
+            await filler.guard(page, False)  # Next may be a form submit; its label was checked above
+            await filler.click(button)
+            for _ in range(40):
+                await page.wait_for_timeout(500)
+                if await self._visible(page, WD_LOGIN) or await self._workday_step(page) != section:
+                    break
+                if await self._visible(page, WD_ERROR):
+                    text = (await page.locator(WD_ERROR).first.inner_text()).strip().replace("\n", " ")
+                    raise Stop("needs_you", f"Workday wants a fix on {section or 'this step'}: {text[:160]}. Then press Keep filling")
+            else:
+                if (section, await self._body(page)) == before:
+                    raise Stop("needs_you", f"Stuck on {section or 'this step'}. Finish it in the open tab, then press Keep filling")
+            await page.wait_for_timeout(1000)
+        raise Stop("needs_you", "More steps than expected. Continue in the open tab")
+
+    async def _workday_step(self, page: Page) -> str:
+        step = page.locator(WD_STEP)
+        if await step.count():
+            text = re.sub(r"(current )?step \d+ of \d+", " ", await step.first.inner_text(), flags=re.I)
+            return re.sub(r"\s+", " ", text).strip()
+        return ""
+
+    async def _workday_next(self, page: Page):
+        for el in await page.locator(NEXT_BUTTON).all():
+            if await el.is_visible():
+                return el
+        return None
+
+    async def _workday_login(self, jid: str, page: Page) -> None:
+        """Every company's Workday has its own account. Wait while you sign in
+        or create one in the open tab, then carry on by itself."""
+        if not await self._visible(page, WD_LOGIN):
+            return
+        email = page.locator('input[data-automation-id="email"]')
+        if await email.count() and not await email.first.input_value():
+            await email.first.fill(profile_mod.load()["email"])
+        message = "Sign in to (or create) this company's Workday account in the open tab. Filling continues by itself"
+        self.store.set(jid, status="login", message=message)
+        self._notify(jid, message)
+        end = time.monotonic() + LOGIN_WAIT
+        while await self._visible(page, WD_LOGIN):
+            if page.is_closed():
+                raise Stop("error", "That tab was closed. Press Fill again")
+            if time.monotonic() > end:
+                raise Stop("needs_you", "Still waiting for the Workday sign-in. Sign in, then press Keep filling")
+            await asyncio.sleep(2)
+        self.store.set(jid, status="filling", message="Signed in")
+        await page.wait_for_timeout(3000)
+
+    # ------------------------------------------------------------------ edits
+
+    async def edit(self, jid: str, uid: str, values: list[str], remember: bool) -> tuple[bool, str]:
+        """Put your corrected answer into the live form."""
+        async with self.locks.setdefault(jid, asyncio.Lock()):
+            job = self.store.get(jid)
+            rec = next((f for f in job.get("fields") or [] if f["uid"] == uid), None)
+            if not rec:
+                return False, "Unknown question"
+            if remember and rec["kind"] != "file" and rec.get("category") != "blocked":
+                self.store.remember(rec["label"], "; ".join(values))
+            page = await self.page_for(jid)
+            ok, note = False, "Saved, but the tab is closed. Press Fill again to use it"
+            if page:
+                await filler.guard(page, True)
+                try:
+                    ok, note = await self._put(jid, page, rec, values)
+                except PWError as e:
+                    note = "Couldn't update the form: " + str(e).split("\n")[0][:120]
+                finally:
+                    await filler.guard(page, False)
+            job = self.store.get(jid)
+            fields = job["fields"]
+            for f in fields:
+                if f["uid"] == uid:
+                    f |= {"answer": values, "basis": "you", "note": "" if ok else note, "state": "filled" if ok else "failed"}
+            changes = {"fields": fields, "edits": (job.get("edits") or {}) | {uid: values}}
+            left = self._waiting(fields)
+            if job["status"] == "needs_you" and not left and "Keep filling" not in job["message"]:
+                changes |= {"status": "ready", "message": "Filled in. Review it and submit"}
+            elif job["status"] == "needs_you" and left and "Keep filling" not in job["message"]:
+                changes["message"] = f"{len(left)} required question{'s' if len(left) > 1 else ''} left for you"
+            self.store.set(jid, **changes)
+            return ok, note

@@ -1,0 +1,2 @@
+# Both sides only ever append, so keep both when they meet.
+alerts.jsonl merge=union

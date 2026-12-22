@@ -86,7 +86,7 @@ def make_app():
 
     async def submit(request):
         app["submissions"].append(await request.text())
-        return web.Response(text="Submitted")
+        return web.Response(text="Thank you for applying! Your application has been received.")
 
     def html(body):
         async def handler(_):

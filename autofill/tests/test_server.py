@@ -1,15 +1,21 @@
 """Server protection and queue tests (no browser, no network)."""
 
+import asyncio
+import json
 import os
 import tempfile
+import time
 import unittest
 from unittest import mock
+
+import requests
 
 os.environ.setdefault("AUTOFILL_HOME", tempfile.mkdtemp(prefix="autofill-test-"))
 
 from aiohttp.test_utils import TestClient, TestServer  # noqa: E402
 
-from autofill import answers, config, llm, postings, profile as profile_mod, server  # noqa: E402
+from autofill import alerts, answers, config, llm, postings, profile as profile_mod, server  # noqa: E402
+from autofill.store import job_id  # noqa: E402
 
 H = {"Host": f"localhost:{config.PORT}"}
 W = H | {"X-Autofill": "1"}
@@ -41,7 +47,7 @@ class ServerTests(unittest.IsolatedAsyncioTestCase):
             r = await self.client.get("/open", params={"u": "https://jobs.example.com/1?utm_source=x", "c": "Acme", "t": "Intern"},
                                       headers=H, allow_redirects=False)
             self.assertEqual(r.status, 303)
-            jid = r.headers["Location"].split("=")[1]
+            jid = r.headers["Location"].split("/")[-1]
             start.assert_not_called()
         jobs = (await (await self.client.get("/api/state", headers=H)).json())["jobs"]
         self.assertEqual([(j["id"], j["company"], j["status"]) for j in jobs], [(jid, "Acme", "opened")])
@@ -50,14 +56,66 @@ class ServerTests(unittest.IsolatedAsyncioTestCase):
         for u in ("javascript:alert(1)", "file:///etc/passwd", "", "https://"):
             self.assertEqual((await self.client.get("/open", params={"u": u}, headers=H, allow_redirects=False)).status, 400, u)
 
-    async def test_no_removes_and_same_link_brings_back(self):
-        q = {"u": "https://jobs.example.com/2", "c": "Acme", "t": "Intern"}
-        jid = (await self.client.get("/open", params=q, headers=H, allow_redirects=False)).headers["Location"].split("=")[1]
-        await self.client.post(f"/api/job/{jid}/do/no", headers=W, json={})
+    async def queue(self, url, **extra):
+        r = await self.client.post("/api/add", headers=W, json={"url": url, "company": "Acme", "title": "Intern"} | extra)
+        return (await r.json())["id"]
+
+    async def do(self, jid, action):
+        await self.client.post(f"/api/job/{jid}/do/{action}", headers=W, json={})
+
+    async def listed(self):
+        return [(j["id"], j["status"]) for j in (await (await self.client.get("/api/state", headers=H)).json())["jobs"]]
+
+    async def test_removed_jobs_disappear_and_can_be_undone(self):
         store = self.app[server.STORE]
-        self.assertEqual(store.get(jid)["status"], "skipped")
-        await self.client.get("/open", params=q, headers=H, allow_redirects=False)
-        self.assertEqual(store.get(jid)["status"], "opened")
+        jid = await self.queue("https://jobs.example.com/2")
+        store.set(jid, status="ready")
+        with mock.patch.object(server, "UNDO_SECONDS", 0.05):
+            await self.do(jid, "remove")
+            self.assertEqual(await self.listed(), [])
+            await self.do(jid, "undo")
+            self.assertEqual(await self.listed(), [(jid, "ready")])
+            await asyncio.sleep(0.1)
+            self.assertEqual(await self.listed(), [(jid, "ready")], "undo must cancel the deletion")
+            await self.do(jid, "remove")
+            await asyncio.sleep(0.1)
+        self.assertIsNone(store.get(jid), "nothing is kept about a removed job")
+        self.assertEqual(await self.queue("https://jobs.example.com/2"), jid)
+
+    async def test_stopping_removes_too(self):
+        engine, never = self.app[server.ENGINE], asyncio.Event()
+        with mock.patch.object(engine, "_run", lambda *_: never.wait()):
+            jid = await self.queue("https://jobs.example.com/4", start=True)
+            self.assertEqual(await self.listed(), [(jid, "queued")])
+            await self.do(jid, "remove")
+            await asyncio.sleep(0)
+            self.assertEqual((await self.listed(), engine.busy(jid)), ([], False))
+            await self.do(jid, "undo")
+            self.assertEqual(await self.listed(), [(jid, "opened")])
+
+    async def test_alerts_are_the_discord_list_newest_first(self):
+        at = 1_797_900_000
+        lines = [json.dumps({"at": at + i // 2, "company": f"C{i}", "title": "Intern", "url": f"https://x.com/{i}", "locations": [], "star": i == 1})
+                 for i in range(4)] + ["not json", json.dumps({"at": at, "company": "Bad", "title": "x", "url": "javascript:alert(1)"})]
+        reply = mock.Mock(status_code=200, text="\n".join(lines), headers={"ETag": "a"})
+        feed = self.app[server.FEED]
+        with mock.patch("autofill.alerts.requests.get", return_value=reply):
+            feed.refresh()
+        with mock.patch.object(feed, "checked", time.time()):
+            d = await (await self.client.get("/api/alerts", headers=H)).json()
+            self.assertEqual([(r["company"], r["star"]) for r in d["roles"]], [("C3", False), ("C2", False), ("C1", True), ("C0", False)])
+            self.assertNotIn("roles", await (await self.client.get("/api/alerts?v=" + d["v"], headers=H)).json())
+        with mock.patch("autofill.alerts.requests.get", side_effect=requests.ConnectionError("offline")):
+            feed.refresh()
+        self.assertEqual(len(feed.rows), 4, "keeps the last good list")
+        self.assertEqual(len(alerts.Feed().rows), 4, "and remembers it after a restart")
+
+    async def test_short_link_alert_finds_its_job(self):
+        with mock.patch.object(server.sources, "resolve_redirect", return_value={"url": "https://real.example.com/9"}):
+            jid = await self.queue("https://go.vansh.nyc/abc")
+        job = (await (await self.client.get("/api/state", headers=H)).json())["jobs"][0]
+        self.assertEqual((job["url"], job["link"]), ("https://real.example.com/9", job_id("https://go.vansh.nyc/abc")))
+        self.assertEqual(await self.queue("https://go.vansh.nyc/abc"), jid)
 
     async def test_pasted_link_gets_a_company_name(self):
         for url, name in (("https://jobs.ashbyhq.com/ramp/34413cb8-26ed-4f6d-8c59-9d6d9b1a7c3e", "Ramp"),

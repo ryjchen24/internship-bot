@@ -10,7 +10,8 @@ import sources
 
 from . import config
 
-# opened -> queued -> filling -> login | needs_you | ready | error -> submitted | skipped
+# opened -> queued -> filling -> login | needs_you | ready | error -> submitted
+# "removed" is hidden at once and deleted a few seconds later, so it can be undone.
 ACTIVE = ("opened", "queued", "filling", "login", "needs_you", "ready", "error")
 
 
@@ -44,7 +45,7 @@ class Store:
         jid, now = job_id(url), time.time()
         existing = self.get(jid)
         if existing:
-            if existing["status"] == "skipped":  # clicked again: they want it back
+            if existing["status"] == "removed":  # clicked again: they want it back
                 self.set(jid, status="opened", message="")
             return self.get(jid)
         self.db.execute("INSERT INTO jobs(id,url,company,title,status,added,updated,data) VALUES(?,?,?,?,?,?,?,?)",
@@ -61,12 +62,26 @@ class Store:
         return json.loads(d.pop("data")) | d
 
     def list(self) -> list[dict]:
-        return [self._row(r) for r in self.db.execute("SELECT * FROM jobs ORDER BY added DESC")]
+        return [self._row(r) for r in self.db.execute("SELECT * FROM jobs WHERE status != 'removed' ORDER BY added DESC")]
+
+    def find(self, link: str) -> dict | None:
+        """The job added from this alert, whose real address may differ from
+        the tracker short link the alert carried."""
+        return next((j for j in self.list() if link in (j["id"], j.get("link"))), None)
+
+    def delete(self, jid: str) -> None:
+        self.db.execute("DELETE FROM jobs WHERE id=?", (jid,))
+
+    def purge(self) -> None:
+        """Clear out removed jobs left over from the last run."""
+        self.db.execute("DELETE FROM jobs WHERE status IN ('removed', 'skipped')")
 
     def set(self, jid: str, **changes) -> None:
         cols = {k: changes.pop(k) for k in ("status", "message", "company", "title") if k in changes}
         if changes:
             row = self.db.execute("SELECT data FROM jobs WHERE id=?", (jid,)).fetchone()
+            if not row:
+                return  # removed while something was still working on it
             cols["data"] = json.dumps(json.loads(row["data"]) | changes)
         cols["updated"] = time.time()
         self.db.execute(f"UPDATE jobs SET {','.join(k + '=?' for k in cols)} WHERE id=?", (*cols.values(), jid))

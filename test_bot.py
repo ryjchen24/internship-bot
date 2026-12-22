@@ -1,9 +1,16 @@
 """Offline tests for the alert pipeline: python -m unittest test_bot"""
+import json
+import os
+import tempfile
 import time
 import unittest
 from unittest import mock
 
+import requests
+
 import bot
+import check
+import feed
 import filters
 import sources
 import state
@@ -119,6 +126,44 @@ class Pings(unittest.TestCase):
 
     def test_original_watchlist_unchanged(self):
         self.assertTrue(self.ping("Mechanical Engineering Intern", "London", "SpaceX"))
+
+
+class Feed(unittest.TestCase):
+    """The dashboard's list must be exactly what was posted in Discord."""
+
+    def test_feed_is_what_discord_got(self):
+        jobs = [listing(f"https://x.com/{i}", company=f"C{i}", age_days=0) for i in range(4)]
+        old = listing("https://x.com/old", company="Old")
+        posted = []
+
+        def post(_token, _channel, text):
+            if "**C2**" in text:
+                raise requests.ConnectionError("Discord hiccup")
+            posted.append(text)
+
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "alerts.jsonl")
+            env = {"DISCORD_BOT_TOKEN": "x", "DISCORD_CHANNEL_ID": "1", "HEARTBEAT": "true", "GITHUB_ACTIONS": ""}
+            seen = {state.KEYS_V2, old["normalized_url"], *state._known_boards()}
+            with mock.patch.dict("os.environ", env), mock.patch.object(feed, "FILE", path), \
+                    mock.patch.object(check, "post_message", post), mock.patch.object(check.time, "sleep"), \
+                    mock.patch.object(sources, "fetch_all", return_value=[old, *jobs]), \
+                    mock.patch.object(state, "state_exists", return_value=True), \
+                    mock.patch.object(state, "load_seen", return_value=seen), mock.patch.object(state, "save_seen"):
+                self.assertEqual(check.main(), 0)
+            with open(path) as f:
+                rows = [json.loads(line) for line in f]
+        self.assertEqual([r["company"] for r in rows], ["C0", "C1", "C3"])
+        self.assertEqual([r["company"] for r in rows], [t.split("**")[1] for t in posted if "🚨 **" in t])
+
+    def test_old_alerts_are_trimmed(self):
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(feed, "FILE", os.path.join(d, "a.jsonl")), \
+                mock.patch.object(feed, "KEEP", 5), mock.patch.dict("os.environ", {"GITHUB_ACTIONS": ""}):
+            with open(feed.FILE, "w") as f:
+                f.writelines(f"{i}\n" for i in range(1006))
+            feed.publish()
+            with open(feed.FILE) as f:
+                self.assertEqual(f.read().split(), ["1001", "1002", "1003", "1004", "1005"])
 
 
 class Message(unittest.TestCase):

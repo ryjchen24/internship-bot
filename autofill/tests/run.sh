@@ -4,7 +4,7 @@ cd "$(dirname "$0")/../.." || exit 1
 PY=${PYTHON:-.venv/bin/python}; T=autofill.tests.test_engine.EngineTests; OUT=$(mktemp -d); pids=""
 go() { name=$1; shift; "$PY" -W ignore::ResourceWarning -m unittest "$@" >"$OUT/$name" 2>&1 & pids="$pids $!"; }
 go fill $T.test_fills_form_and_leaves_the_right_things_alone $T.test_closed_posting $T.test_follows_apply_link_but_not_apply_buttons
-go edit $T.test_edit_updates_live_form_and_is_remembered
+go edit $T.test_edit_updates_live_form_and_is_remembered $T.test_reconnects_after_every_window_was_closed
 go guard $T.test_you_can_submit_after_the_bot_is_done $T.test_guard_blocks_submit_while_filling $T.test_tabs_survive_an_app_restart
 go workday $T.test_workday_steps_to_review_and_stops $T.test_no_ai_policy_means_no_drafts
 go offline test_bot $( [ -f autofill/tests/test_server.py ] && echo autofill.tests.test_server )

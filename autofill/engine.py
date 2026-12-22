@@ -6,6 +6,7 @@ import re
 import subprocess
 import time
 
+import requests
 from playwright.async_api import Browser, Error as PWError, Page, async_playwright
 
 from . import answers, config, filler, letter, policy, postings, profile as profile_mod
@@ -20,6 +21,8 @@ NEXT_BUTTON = ('[data-automation-id="pageFooterNextButton"], [data-automation-id
 WD_LOGIN = '[data-automation-id="signInSubmitButton"], [data-automation-id="createAccountSubmitButton"], input[type="password"]'
 WD_STEP = '[data-automation-id="progressBarActiveStep"]'
 WD_ERROR = '[data-automation-id="errorBanner"], [data-automation-id="errorMessage"], [data-automation-id="inputAlert"]'
+SUBMITTED = re.compile(r"(application|submission) (has been |was |is )?(successfully )?(submitted|received)|successfully (submitted|applied)|"
+                       r"thank(s| you)( so much| very much)? for (applying|submitting|your (application|submission))", re.I)
 LOGIN_WAIT = 30 * 60  # seconds
 RESUME_PARSE_MS = 3500  # many sites read the resume and pre-fill other boxes
 
@@ -59,14 +62,18 @@ class Engine:
             self.pw = self.pw or await async_playwright().start()
             port_file = config.CHROME_DIR / "DevToolsActivePort"
             for attempt in range(2):
-                if port_file.exists():
+                port = await asyncio.to_thread(self._running_port, port_file)
+                if port:
                     try:
-                        port = int(port_file.read_text().split()[0])
-                        self.browser = await self.pw.chromium.connect_over_cdp(f"http://127.0.0.1:{port}", timeout=5000)
+                        self.browser = await self.pw.chromium.connect_over_cdp(f"http://127.0.0.1:{port}", timeout=15000)
                         await self._readopt()
                         return self.browser
-                    except (PWError, ValueError, IndexError, OSError):
-                        port_file.unlink(missing_ok=True)
+                    except PWError as e:
+                        # Chrome is up, so keep its address: starting it again
+                        # would only hand over to the one already running.
+                        log.warning("Couldn't attach to Chrome: %s", str(e)[:300])
+                        raise Stop("error", "Couldn't connect to the autofill Chrome. Quit it (Cmd+Q) and try again") from e
+                port_file.unlink(missing_ok=True)
                 if attempt:
                     break
                 args = [config.CHROME, f"--user-data-dir={config.CHROME_DIR}", "--remote-debugging-port=0",
@@ -81,7 +88,23 @@ class Engine:
                     await asyncio.sleep(0.2)
                     if port_file.exists() and port_file.read_text().strip():
                         break
-            raise Stop("error", "Couldn't start the autofill Chrome window")
+            raise Stop("error", "Couldn't open the autofill Chrome. If it's already running, quit it (Cmd+Q) and try again")
+
+    @staticmethod
+    def _running_port(port_file) -> int | None:
+        """The debugging port of the autofill Chrome, or None if it isn't
+        running. Closing the last window on a Mac leaves Chrome running with
+        nothing to attach to, so give it a window again."""
+        try:
+            port, path = port_file.read_text().split()[:2]
+            base = f"http://127.0.0.1:{int(port)}/json"
+            if not requests.get(f"{base}/version", timeout=5).json()["webSocketDebuggerUrl"].endswith(path):
+                return None  # something else has that port now
+            if not any(t.get("type") == "page" for t in requests.get(f"{base}/list", timeout=5).json()):
+                requests.put(f"{base}/new?about:blank", timeout=10)
+            return int(port)
+        except (OSError, ValueError, KeyError):  # requests' errors are OSErrors
+            return None
 
     @staticmethod
     async def _target(page: Page) -> str:
@@ -151,6 +174,24 @@ class Engine:
         page = self.pages.pop(jid, None)
         if page and not page.is_closed():
             await page.close()
+
+    async def notice_submitted(self) -> list[str]:
+        """Jobs you have just submitted yourself: the form is gone from their
+        tab and the site is thanking you for applying."""
+        done = []
+        for jid, page in list(self.pages.items()):
+            job = self.store.get(jid)
+            if not job or job["status"] not in ("ready", "needs_you") or self.busy(jid) or page.is_closed():
+                continue
+            try:
+                if any([await f.locator("[data-af]").count() for f in filler.frames(page)]):
+                    continue
+                if SUBMITTED.search(await self._body(page)):
+                    self.store.set(jid, status="submitted", message="", applied=time.time())
+                    done.append(jid)
+            except PWError:
+                continue  # mid-navigation; look again next time
+        return done
 
     # ------------------------------------------------------------------- runs
 

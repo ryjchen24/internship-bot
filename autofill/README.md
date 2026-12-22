@@ -6,25 +6,41 @@ employer's own Submit button.
 
 ## Start it
 
-Double-click `autofill/start.command` (the first run takes a minute to set up).
-Keep that window open; closing it stops the dashboard. Then go to
-http://localhost:8765, open **Profile**, upload your resume, press **Fill blanks
-from resume**, and check the rest. Work eligibility matters most, because those
-questions stay blank until you set it.
+Double-click `autofill/install.command` once. From then on
+http://localhost:8765 is always there while you're logged in to your Mac: it
+starts at login and restarts itself if it stops. You don't need a Terminal window.
 
-Needs Google Chrome and Claude Code signed in (`claude`). To have it start with
-your Mac, add `start.command` in System Settings → General → Login Items.
+Open **Profile**, upload your resume, press **Fill blanks from resume**, and check
+the rest. Work eligibility matters most, because those questions stay blank until
+you set it.
+
+- **After changing the code**, run `autofill/install.command` again.
+- **To turn it off**, run `autofill/install.command --uninstall`. Your data stays.
+- **If something goes wrong**, look in `~/.internship-autofill/app.log`.
+
+Needs Google Chrome and Claude Code signed in (`claude`).
 
 ## Use it
 
-1. Press **Review & autofill** on a Discord alert. The job lands in your queue.
-   You can also add roles from **Browse**, or paste any job link there.
-2. **Yes** (or `Y`) starts filling in the background. **No** (or `N`) removes it.
-3. When it's done you get a Mac notification. The review page lists what needs
-   you, what was written or worked out for you, and what came from your profile.
-   Edit anything and press **Put in form**.
-4. **Open filled form** brings up the actual application. Read it and submit,
-   then press **I submitted it**.
+**Alerts** is the Discord channel's list: the same internships in the same order,
+newest at the top, with new ones appearing within about 5 minutes of Discord.
+Click one to read it, then **Fill it in** or **Save for later**. "All open roles"
+is a separate, longer list of everything open at the companies the bot checks.
+You can also paste any job link into the search box, or press
+**Review & autofill** on a Discord alert.
+
+**Queue** holds only what you're working on. When a form is filled in you get a
+Mac notification, and the job shows what needs you, what was written or worked out
+for you, and what came from your profile. Edit anything and press **Put in form**.
+**Open filled form** brings up the real application for you to read and submit.
+**Remove** (or stopping a fill) deletes the job from the queue; you have a few
+seconds to undo.
+
+**Applied** lists what you've submitted. Jobs move there by themselves when the
+site confirms your application. If one doesn't, press **I submitted it**.
+
+Keys: arrows move through the list, `F` fills in, `S` saves, `O` opens the filled
+form, `R` removes, `/` searches.
 
 Greenhouse, Ashby, Lever and Workday have dedicated support. Other sites get a
 best-effort fill of the first page.
@@ -61,7 +77,7 @@ a cent of usage per application. Set `AUTOFILL_MODEL` to use another model.
 on both devices:
 
 1. Run `tailscale serve --bg 8765` on the Mac and note the `https://…ts.net` name.
-2. Start the dashboard with `AUTOFILL_HOSTS=<that name> autofill/start.command`.
+2. Run `AUTOFILL_HOSTS=<that name> autofill/install.command`.
 3. Add a repository **secret** `AUTOFILL_URL` with the full `https://…` address.
 
 Don't use `tailscale funnel`, which makes it public. The filled form itself stays
