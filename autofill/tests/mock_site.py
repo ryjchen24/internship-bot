@@ -80,6 +80,40 @@ function go(){ if(step===2&&!document.getElementById('fn').value){app.insertAdja
   step++; app.innerHTML=S[step]();} app.innerHTML=S[0]();</script>"""
 
 
+# Workday's resume steps: hidden file box, slow upload, Next refused until it's done.
+WD_RESUME = """<!doctype html><title>Workday</title><body><div id=app></div><script>
+const app=document.getElementById('app'); let step=0, up=false;
+const bar=(n,t)=>`<div data-automation-id=progressBarActiveStep><span>current step ${n} of 3</span><span>${t}</span></div>`;
+const next=t=>`<button type=button data-automation-id=pageFooterNextButton onclick=go()>${t}</button>`;
+const drop=l=>`<div data-automation-id=attachments-FileUpload><div data-automation-id=formField-att><label data-automation-id=formLabel>${l}</label>
+  <div id=files></div><div>Drop file here <button type=button data-automation-id=select-files>Select files</button></div>
+  <div style="display:none"><input type=file data-automation-id=file-upload-input-ref multiple onchange=took(this)></div></div></div>`;
+function took(i){const n=i.files[0].name,size=i.files[0].size;i.value='';files.innerHTML='<div role=progressbar>Uploading '+n+'</div>';
+  setTimeout(()=>{up=true;window.size=size;files.innerHTML=n+'<div data-automation-id=file-upload-successful>Successfully Uploaded!</div>'},1200)}
+const S=[()=>`<a data-automation-id=autofillWithResume role=button onclick=go() href=#>Autofill with Resume</a>`,
+()=>bar(1,'Autofill with Resume')+drop('Upload a file')+next('Continue'),
+()=>bar(2,'My Experience')+drop('Upload a file (5MB max)<abbr title=required>*</abbr>')+next('Save and Continue'),
+()=>bar(3,'Review')+`<button type=button data-automation-id=pageFooterNextButton onclick="fetch('/submit',{method:'POST'})">Submit</button>`];
+function go(){ if(step&&!up){app.insertAdjacentHTML('beforeend','<div data-automation-id=errorBanner>Upload a file is required</div>');return}
+  if(step===1){up=false} step++; const s=step; app.innerHTML=bar(step,['','Autofill with Resume','My Experience','Review'][step]);
+  setTimeout(()=>{app.innerHTML=S[s]()},step>1?900:0);} app.innerHTML=S[0]();</script>"""
+
+
+def paged(n):
+    """A form split over real page loads, ending in a summary."""
+    top = f"<!doctype html><title>Apply</title><div class=carousel><button onclick=\"document.title='slide'\">Next</button></div>"
+    if n == 1:
+        return top + ("<form action=/paged2><label for=a>First Name*</label><input id=a name=a required><label for=b>Last Name*</label><input id=b name=b required>"
+                      "<label for=c>Email*</label><input id=c name=c required><label for=r>Resume*</label><input id=r type=file required>"
+                      "<button type=submit>Next</button></form>")
+    if n == 2:
+        return top + ("<div id=x><label for=g>Graduation year*</label><input id=g required><button type=button onclick=\""
+                      "if(g.value)setTimeout(()=>{x.innerHTML='<h2>Summary</h2><p>Check your answers</p><button onclick=send()>Continue</button>'},300)\">Save and Continue</button></div>"
+                      "<script>function send(){fetch('/submit',{method:'POST'})}</script>")
+    return top + ("<label for=a>First Name*</label><input id=a required><p>By clicking Continue you submit your application.</p>"
+                  "<button onclick=\"fetch('/submit',{method:'POST'})\">Continue</button>")
+
+
 def make_app():
     app = web.Application()
     app["submissions"] = []
@@ -99,5 +133,8 @@ def make_app():
     app.router.add_get("/landing", html('<title>Job</title><p>Great job</p><a href="/form">Apply Now</a><button onclick="fetch(\'/submit\',{method:\'POST\'})">Easy Apply</button>'))
     app.router.add_get("/closed", html("<title>Job</title><p>This position has been filled.</p>"))
     app.router.add_get("/wd", html(WORKDAY))
+    app.router.add_get("/wdresume", html(WD_RESUME))
+    for n in (1, 2, 3):
+        app.router.add_get(f"/paged{n}", html(paged(n)))
     app.router.add_post("/submit", submit)
     return app

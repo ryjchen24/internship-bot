@@ -63,6 +63,15 @@ class OwnChromeTests(test_engine.EngineTests):
         await page.goto(f"chrome-extension://{own_chrome.EXTENSION}/manage.html")
         await page.wait_for_function("localStorage.getItem('auth-token')")
         own_chrome.save(await page.evaluate("localStorage.getItem('auth-token')"), "Default")
+        # Extensions from the Web Store can't open local files by default. One
+        # loaded for testing can, which would hide upload problems.
+        await page.goto("chrome://extensions")
+        await page.evaluate("""async id => {
+            await chrome.developerPrivate.updateProfileConfiguration({inDeveloperMode: true});
+            await chrome.developerPrivate.updateExtensionConfiguration({extensionId: id, fileAccess: false}); }""", own_chrome.EXTENSION)
+        await asyncio.sleep(1.5)
+        info = await page.evaluate("id => chrome.developerPrivate.getExtensionInfo(id)", own_chrome.EXTENSION)
+        self.assertFalse(info["fileAccess"]["isActive"])
         await page.close()
         # A hidden browser can't be handed links by a second launch, as yours is.
         opener = Path(self.dir, "opener")

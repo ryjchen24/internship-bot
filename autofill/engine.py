@@ -26,8 +26,23 @@ WD_STEP = '[data-automation-id="progressBarActiveStep"]'
 WD_ERROR = '[data-automation-id="errorBanner"], [data-automation-id="errorMessage"], [data-automation-id="inputAlert"]'
 SUBMITTED = re.compile(r"(application|submission) (has been |was |is )?(successfully )?(submitted|received)|successfully (submitted|applied)|"
                        r"thank(s| you)( so much| very much)? for (applying|submitting|your (application|submission))", re.I)
+WD_UPLOADED = '[data-automation-id="file-upload-successful"]'
+UPLOAD_WAIT = 40  # seconds
+# Buttons that only move to the next page of a form. Anything else is yours to press.
+NEXT = re.compile(r"^\W*(next|next (step|page|section)|continue|continue to (the )?next (step|page|section)|save (and|&) (continue|next)|"
+                  r"proceed to (the )?next (step|page|section))\W*$", re.I)
+# ...unless the page says that pressing it sends the application.
+NEXT_SENDS = re.compile(r"\b(click|press|select|choos|hit|continu|proceed)\w*\b[^.?!\n]{0,80}\b(submit(s|ting)?|send(s|ing)?)\b[^.?!\n]{0,40}\bapplication", re.I)
 LOGIN_WAIT = 30 * 60  # seconds
 RESUME_PARSE_MS = 3500  # many sites read the resume and pre-fill other boxes
+
+
+# Is this button below the first question, and not part of a slideshow or calendar?
+AFTER_QUESTIONS = """e => {
+  const q = document.querySelector('[data-af]');
+  return !!q && !!(q.compareDocumentPosition(e) & Node.DOCUMENT_POSITION_FOLLOWING) &&
+    !e.closest('[class*="cookie" i],[id*="cookie" i],[class*="carousel" i],[class*="slick" i],[class*="swiper" i],[class*="calendar" i],[class*="datepicker" i]');
+}"""
 
 
 class Stop(Exception):
@@ -406,7 +421,10 @@ class Engine:
                 # First, because many sites parse it and pre-fill other boxes.
                 self.store.set(jid, message="Attaching your resume")
                 for f in resumes:
+                    before = await page.locator(WD_UPLOADED).count() if workday else 0
                     ok, note = await filler.fill(page, f, [str(path)])
+                    if ok and workday:
+                        ok, note = await self._workday_uploaded(page, path.name, before)
                     attached.add(f["uid"])
                     records[f["uid"]] = f | {"answer": [path.name], "state": "filled" if ok else "failed", "basis": "profile", "note": note}
                 await page.wait_for_timeout(RESUME_PARSE_MS)
@@ -466,6 +484,11 @@ class Engine:
     def _waiting(fields: list[dict]) -> list[dict]:
         return [f for f in fields if f["required"] and f["state"] != "filled"]
 
+    @staticmethod
+    def _left(waiting: list[dict]) -> str:
+        names = "; ".join(f["label"][:50] for f in waiting[:3]) + (" and more" if len(waiting) > 3 else "")
+        return f"{len(waiting)} required question{'s' if len(waiting) > 1 else ''} left for you ({names})"
+
     # --------------------------------------------------- ordinary application
 
     async def _single(self, jid: str, page: Page) -> None:
@@ -481,15 +504,47 @@ class Engine:
                 fields = await self._wait_for_form(page)
         if not fields:
             raise Stop("needs_you", "Get to the application form in the open tab (sign in or press Apply), then press Keep filling")
-        done = await self._fill_page(jid, page, await page.title())
-        waiting = self._waiting(done)
-        more = await self._has_next(page)
-        if waiting:
-            raise Stop("needs_you", f"{len(waiting)} required question{'s' if len(waiting) > 1 else ''} left for you" +
-                       (", then press Next in the form and Keep filling here" if more else ""))
-        if more:
-            raise Stop("needs_you", "This page is filled. Press Next in the form, then Keep filling here")
-        raise Stop("ready", "Filled in. Review it and submit")
+        for _ in range(15):
+            if await self._is_workday(page):
+                return await self._workday(jid, page)
+            waiting = self._waiting(await self._fill_page(jid, page, await self._section(jid, page, fields)))
+            if await self._visible(page, 'input[type="password"]'):
+                raise Stop("needs_you", "This site wants an account. Sign in or create one in the open tab, then press Keep filling")
+            button = await self._next(page)
+            if waiting:
+                raise Stop("needs_you", self._left(waiting) + (", then press Keep filling" if button else ""))
+            if not button:
+                raise Stop("ready", "Filled in. Review it and submit")
+            fields = await self._press_next(jid, page, button, fields)
+            if not fields:
+                raise Stop("ready", "Every page is filled. Check it in the open tab and submit")
+        raise Stop("needs_you", "More pages than expected. Continue in the open tab")
+
+    async def _section(self, jid: str, page: Page, fields: list[dict]) -> str:
+        """A name for this page of the form: the one it had last time, if it
+        was seen before, so filling it again replaces its answers."""
+        known = {f["uid"]: f.get("section", "") for f in self.store.get(jid).get("fields") or []}
+        for f in fields:
+            if f["uid"] in known:
+                return known[f["uid"]]
+        title, pages = await page.title(), len(set(known.values()))
+        return f"{title} (page {pages + 1})" if pages else title
+
+    async def _press_next(self, jid: str, page: Page, button, fields: list[dict]) -> list[dict]:
+        """Go to the form's next page. Returns its questions; [] is a page with
+        nothing to fill, such as a summary to check."""
+        self.store.set(jid, message="Going to the next page")
+        before, url = {f["uid"] for f in fields}, page.url
+        await filler.guard(page, False)  # Next may be a form submit; _next checked what it says
+        await filler.click(button)
+        for _ in range(40):
+            await page.wait_for_timeout(500)
+            now = {f["uid"] for f in await filler.extract(page)}
+            # Same questions plus a few more is this page asking for something, not the next one.
+            if page.url.split("#")[0] != url.split("#")[0] or not now & before:
+                await filler.guard(page, True)
+                return await self._wait_for_form(page, 6)
+        raise Stop("needs_you", "The form didn't move on after Next. Fix anything it marks in the open tab, then press Keep filling")
 
     async def _apply_link(self, page: Page) -> str | None:
         """An <a> to the form. Buttons are left alone: on an unknown site an
@@ -505,15 +560,23 @@ class Engine:
                 continue
         return None
 
-    async def _has_next(self, page: Page) -> bool:
+    async def _next(self, page: Page):
+        """The form's own Next button, or None. Never one on a page that can
+        also submit, or that says continuing sends the application."""
+        found = None
+        if NEXT_SENDS.search(await self._body(page)):
+            return None
         for f in filler.frames(page):
             try:
-                for b in await f.get_by_role("button", name=re.compile(r"^(next|continue|save (and|&) continue|next step)\W*$", re.I)).all():
-                    if await b.is_visible():
-                        return True
+                for b in await f.get_by_role("button", name=filler.SUBMIT).all():
+                    if await b.is_visible() and await b.evaluate(AFTER_QUESTIONS):
+                        return None
+                for b in await f.get_by_role("button", name=NEXT).all():
+                    if await b.is_visible() and await b.is_enabled() and await b.evaluate(AFTER_QUESTIONS):
+                        found = b
             except PWError:
                 continue
-        return False
+        return found
 
     # ---------------------------------------------------------------- workday
 
@@ -552,18 +615,20 @@ class Engine:
             if filler.SUBMIT.search(label) or re.fullmatch(r"review", section, re.I):
                 raise Stop("ready", "On the Review page. Check it and submit")
             self.store.set(jid, message=f"Workday: {section or 'filling'}")
+            await self._wait_for_form(page, 5)  # the step's name shows before its questions do
             done = await self._fill_page(jid, page, section)
             waiting = self._waiting(done)
             if waiting:
-                raise Stop("needs_you", f"{section or 'This step'}: {len(waiting)} required question{'s' if len(waiting) > 1 else ''} left for you, then press Keep filling")
+                raise Stop("needs_you", f"{section or 'This step'}: {self._left(waiting)}, then press Keep filling")
+            button = await self._workday_next(page) or button  # it may have been redrawn
             before = (section, await self._body(page))
             await filler.guard(page, False)  # Next may be a form submit; its label was checked above
             await filler.click(button)
-            for _ in range(40):
+            for tick in range(80):  # reading a resume can take a while
                 await page.wait_for_timeout(500)
                 if await self._visible(page, WD_LOGIN) or await self._workday_step(page) != section:
                     break
-                if await self._visible(page, WD_ERROR):
+                if tick >= 3 and await self._visible(page, WD_ERROR):  # not one left from last time
                     text = (await page.locator(WD_ERROR).first.inner_text()).strip().replace("\n", " ")
                     raise Stop("needs_you", f"Workday wants a fix on {section or 'this step'}: {text[:160]}. Then press Keep filling")
             else:
@@ -571,6 +636,20 @@ class Engine:
                     raise Stop("needs_you", f"Stuck on {section or 'this step'}. Finish it in the open tab, then press Keep filling")
             await page.wait_for_timeout(1000)
         raise Stop("needs_you", "More steps than expected. Continue in the open tab")
+
+    async def _workday_uploaded(self, page: Page, name: str, before: int) -> tuple[bool, str]:
+        """Wait for Workday to finish taking the file; Next fails until it has."""
+        end, steady = time.monotonic() + UPLOAD_WAIT, 0
+        while time.monotonic() < end:
+            await page.wait_for_timeout(500)
+            if await page.locator(WD_UPLOADED).count() > before:
+                return True, ""
+            # Or the file is listed, with nothing still loading beside it.
+            busy = await self._visible(page, '[role="progressbar"]:not([data-automation-id*="progressBar"]), [data-automation-id*="uploading" i]')
+            steady = steady + 1 if name in await self._body(page) and not busy else 0
+            if steady >= 6:
+                return True, ""
+        return False, "Workday didn't confirm the upload. Attach your resume in the form, then press Keep filling"
 
     async def _workday_step(self, page: Page) -> str:
         step = page.locator(WD_STEP)

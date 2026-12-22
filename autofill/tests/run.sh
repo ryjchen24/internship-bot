@@ -7,6 +7,7 @@ go fill $T.test_fills_form_and_leaves_the_right_things_alone $T.test_closed_post
 go edit $T.test_edit_updates_live_form_and_is_remembered $T.test_reconnects_after_every_window_was_closed
 go guard $T.test_you_can_submit_after_the_bot_is_done $T.test_guard_blocks_submit_while_filling $T.test_tabs_survive_an_app_restart
 go workday $T.test_workday_steps_to_review_and_stops $T.test_no_ai_policy_means_no_drafts
+go pages $T.test_goes_through_every_page_and_stops_before_sending $T.test_workday_waits_for_the_resume_upload
 go offline test_bot $( [ -f autofill/tests/test_server.py ] && echo autofill.tests.test_server )
 rc=0; for p in $pids; do wait "$p" || rc=1; done
 for f in "$OUT"/*; do echo "== $(basename "$f")"; grep -vE ' (INFO|WARNING) ' "$f" | tail -${LINES_EACH:-25}; done

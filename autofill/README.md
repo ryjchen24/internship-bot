@@ -69,7 +69,12 @@ Keys: arrows move through the list, `F` fills in, `S` saves, `O` opens the fille
 form, `R` removes, `/` searches.
 
 Greenhouse, Ashby, Lever and Workday have dedicated support. Other sites get a
-best-effort fill of the first page.
+best-effort fill.
+
+**Forms with several pages:** it fills each page and presses Next, Continue or Save
+and Continue for you. It stops when a required question needs you, at a page that can
+send the application, and at the final summary. If it stops partway, fix what it names
+and press **Keep filling**.
 
 **Workday:** each company has a separate Workday account. The first time, sign in
 or create the account in the tab that opens, let Chrome save the password, and

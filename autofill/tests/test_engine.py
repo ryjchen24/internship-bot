@@ -189,6 +189,22 @@ class EngineTests(unittest.IsolatedAsyncioTestCase):
         job = await self.run_job("/form")
         self.assertIn(job["status"], ("ready", "needs_you"), job["message"])
 
+    async def test_goes_through_every_page_and_stops_before_sending(self):
+        job = await self.run_job("/paged1")
+        self.assertEqual((job["status"], job["message"]), ("ready", "Every page is filled. Check it in the open tab and submit"))
+        self.assertEqual({f["label"]: f["state"] for f in job["fields"]},
+                         dict.fromkeys(["First Name", "Last Name", "Email", "Resume", "Graduation year"], "filled"))
+        self.assertEqual(await self.engine.pages[job["id"]].title(), "Apply", "the slideshow's Next is not the form's")
+        # A page whose Continue sends the application is left for you.
+        self.assertEqual((await self.run_job("/paged3"))["status"], "ready")
+
+    async def test_workday_waits_for_the_resume_upload(self):
+        with mock.patch.object(self.engine, "_is_workday", mock.AsyncMock(return_value=True)):
+            job = await self.run_job("/wdresume")
+        self.assertEqual((job["status"], job["message"]), ("ready", "On the Review page. Check it and submit"))
+        self.assertEqual([(f["section"], f["state"]) for f in job["fields"]], [("Autofill with Resume", "filled"), ("My Experience", "filled")])
+        self.assertEqual(await self.engine.pages[job["id"]].evaluate("window.size"), len(RESUME))
+
     async def test_workday_steps_to_review_and_stops(self):
         self.store.remember("How Did You Hear About Us?", "Job Board")
         with mock.patch.object(self.engine, "_is_workday", mock.AsyncMock(return_value=True)):

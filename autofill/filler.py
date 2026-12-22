@@ -3,6 +3,7 @@
 Every click goes through `click`, which refuses anything that looks like a
 submit button, and GUARD blocks form submission while the bot is typing."""
 
+import mimetypes
 import re
 from pathlib import Path
 
@@ -157,7 +158,11 @@ async def _fill(page: Page, loc: Locator, field: dict, values: list[str]) -> tup
         return (True, "") if same else (False, f"The site changed this to {got[:60]!r}")
 
     if kind == "file":
-        await loc.set_input_files(values, timeout=10000)
+        # Hand over the contents, not the path: Chrome won't let an extension
+        # open files on your Mac unless you switch that on for it.
+        paths = [Path(v) for v in values]
+        await loc.set_input_files([{"name": p.name, "mimeType": mimetypes.guess_type(p.name)[0] or "application/octet-stream",
+                                    "buffer": p.read_bytes()} for p in paths], timeout=15000)
         await page.wait_for_timeout(500)
         return True, ""
 
