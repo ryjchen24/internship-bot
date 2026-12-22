@@ -101,10 +101,20 @@ input[type=checkbox] { accent-color: var(--ink); width: 15px; height: 15px; vert
 .count { display: flex; gap: 56px; margin: 30px 0 34px; }
 .count b { display: block; font-size: 52px; line-height: 1; letter-spacing: -.05em; font-variant-numeric: tabular-nums; }
 .count span { color: var(--grey); }
-.app { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.6fr) 64px 60px; gap: 24px; align-items: baseline; padding: 15px 0; border-bottom: 1px solid var(--line); }
-.app:first-of-type { border-top: 1px solid var(--ink); }
-.app .link { color: var(--grey); text-align: right; }
-.app .link:hover { color: var(--ink); }
+.sheet { overflow-x: auto; }
+.sheet table { width: 100%; min-width: 820px; border-collapse: collapse; }
+.sheet th { text-align: left; font-size: 13px; font-weight: 500; color: var(--grey); white-space: nowrap; border-bottom: 1px solid var(--ink); }
+.sheet :is(th, td) { padding: 13px 24px 13px 0; vertical-align: baseline; }
+.sheet thead td { border-bottom: 1px solid var(--ink); }
+.sheet tbody td { border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
+.sheet td:nth-child(1) { width: 19%; }
+.sheet td:nth-child(3) { white-space: nowrap; font-variant-numeric: tabular-nums; }
+.sheet td:nth-child(4) { width: 20%; }
+.sheet td:last-child { padding-right: 0; text-align: right; white-space: nowrap; overflow-wrap: normal; }
+.sheet select { width: 142px; padding: 5px 30px 5px 10px; }
+.sheet select.rejected { color: var(--red); }
+.sheet .link { color: var(--grey); }
+.sheet .link:hover { color: var(--ink); }
 .set { display: grid; grid-template-columns: 230px minmax(0, 1fr); gap: 16px 48px; padding: 30px 0; border-top: 1px solid var(--line); }
 .page h2 ~ .set:first-of-type { margin-top: 34px; border-color: var(--ink); }
 .set h3 { font-size: 17px; font-weight: 700; letter-spacing: -.01em; }
@@ -136,6 +146,5 @@ input[type=checkbox] { accent-color: var(--ink); width: 15px; height: 15px; vert
   .back { display: block; margin-bottom: 20px; }
   .page > div { padding: 28px 18px 0; }
   .set { grid-template-columns: minmax(0, 1fr); }
-  .app { grid-template-columns: minmax(0, 1fr) auto; gap: 2px 16px; }
 }
 @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }

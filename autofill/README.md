@@ -51,9 +51,12 @@ all of them are kept in `alerts.jsonl`.
 **All** or **Starred** picks which alerts you see. **Sent** or **Posted** sorts them
 by when they reached Discord or by when the job was posted. A job with no time next
 to it only came with a date.
-Click one to read it, then **Fill it in** or **Save for later**. You can also paste any job link into the search box, or press
-**Review & autofill** on a Discord alert. That only shows the job: it joins your
-queue when you press **Fill it in** or **Save for later**.
+Click one to read it, then **Fill it in** or **Save**. You can also paste any job link into the search box, or press
+**Review & autofill** on a Discord alert. That only shows the job: nothing is
+kept until you press **Fill it in** or **Save**.
+
+**Saved** holds the jobs you've saved but not started. Press **Fill it in** to move one
+to the queue.
 
 **Queue** holds only what you're working on. When a form is filled in you get a
 Mac notification, and the job shows what needs you, what was written or worked out
@@ -62,7 +65,8 @@ for you, and what came from your profile. Edit anything and press **Put in form*
 **Remove** (or stopping a fill) deletes the job from the queue; you have a few
 seconds to undo.
 
-**Applied** lists what you've submitted. Jobs move there by themselves when the
+**Applied** is a table of what you've submitted: company, position, date applied,
+location and application status. Change the status there when you hear back. Jobs move there by themselves when the
 site confirms your application. If one doesn't, press **I submitted it**.
 
 Keys: arrows move through the list, `F` fills in, `S` saves, `O` opens the filled
@@ -82,6 +86,13 @@ filling carries on by itself. It stops at the Review page.
 
 **"How did you hear about us?"** is answered with the company's careers page, or a
 job board if that isn't a choice, or else "Other".
+
+**Talent communities** get a No, even if the site has already picked Yes. Change that
+under **Preferences** in Profile.
+
+**"Highest level of education"** uses your answer in Profile, which counts the degree
+you're working on. If a form offers "in progress", it picks that. Questions about a
+degree you've *finished* use the separate answer below it.
 
 ## What it leaves for you
 

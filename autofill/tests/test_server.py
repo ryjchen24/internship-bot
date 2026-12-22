@@ -107,6 +107,17 @@ class ServerTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(store.get(jid), "nothing is kept about a removed job")
         self.assertEqual(await self.queue("https://jobs.example.com/2"), jid)
 
+    async def test_application_status(self):
+        jid = await self.queue("https://jobs.example.com/5")
+        put = lambda outcome, headers=W: self.client.post(f"/api/job/{jid}/outcome", headers=headers, json={"outcome": outcome})  # noqa: E731
+        self.assertEqual((await put("Rejected")).status, 400, "not applied yet")
+        await self.do(jid, "submitted")
+        self.assertEqual((await put("Rejected", H)).status, 403)
+        self.assertEqual((await put("<b>")).status, 400)
+        self.assertEqual((await put("Rejected")).status, 200)
+        job = (await (await self.client.get("/api/state", headers=H)).json())["jobs"][0]
+        self.assertEqual((job["status"], job["outcome"]), ("submitted", "Rejected"))
+
     async def test_stopping_removes_too(self):
         engine, never = self.app[server.ENGINE], asyncio.Event()
         with mock.patch.object(engine, "_run", lambda *_: never.wait()):
@@ -179,7 +190,7 @@ class CommonQuestions(unittest.IsolatedAsyncioTestCase):
         config.PROFILE_FILE.unlink(missing_ok=True)
         self.addCleanup(config.PROFILE_FILE.unlink, missing_ok=True)
 
-    async def ask(self, label, options=(), kind="radio", **profile):
+    async def ask(self, label, options=(), kind="radio", value="", fields=(), **profile):
         """(values, note, what the model was told) for one question."""
         profile_mod.save({"first_name": "Test", "last_name": "Person"} | profile)
         seen = []
@@ -187,9 +198,9 @@ class CommonQuestions(unittest.IsolatedAsyncioTestCase):
         async def model(system, prompt, schema, effort="low"):
             seen.extend(json.loads(prompt.split("<questions>\n")[1].split("\n</questions>")[0]))
             return {"answers": []}, 0
-        f = {"uid": "f1", "kind": kind, "label": label, "name": "", "required": True, "value": "", "options": list(options)}
+        f = {"uid": "f1", "kind": kind, "label": label, "name": "", "required": True, "value": value, "options": list(options)}
         with mock.patch.object(llm, "ask", model):
-            out, _ = await answers.decide([f], {"company": "Acme", "title": "SWE Intern"}, {}, {}, "")
+            out, _ = await answers.decide([f], {"company": "Acme", "title": "SWE Intern", "fields": list(fields)}, {}, {}, "")
         return out["f1"]["values"], out["f1"]["note"], seen
 
     async def test_criminal_history(self):
@@ -223,6 +234,34 @@ class CommonQuestions(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.ask(q, ["LinkedIn", "Event"]))[0], [])
         self.assertEqual((await self.ask(q, kind="text"))[0], ["Acme careers page"])
         self.assertNotIn("Acme careers page", (await self.ask("If you picked Referral for how did you hear, who?", kind="text"))[0])
+
+    async def test_talent_communities_get_a_no(self):
+        asml = ("By selecting yes, you confirm that you want to join the ASML Global Talent Community and you\u2019ve read and understood "
+                "the terms and benefits of the ASML Global Talent Community and Privacy Notice for Applicants:")
+        for q in (asml, "We\u2019re offering you a unique opportunity to join the ASML Global Talent Community. " + asml, "Would you like to join our talent network?", "Talent Community"):
+            for options in (["Yes", "No"], ["I agree", "I do not agree"], ["Yes, sign me up", "No, thank you"]):
+                self.assertEqual((await self.ask(q, options, "listbox", accept_terms=True))[0], [options[1]], q)
+            self.assertEqual((await self.ask(q, kind="checkbox", accept_terms=True))[0], [], "left unticked")
+            self.assertEqual((await self.ask(q, kind="checkbox", value="Yes"))[0], ["No"], "unticked if the site ticked it")
+            self.assertEqual((await self.ask(q, kind="listbox", value="Yes"))[0], ["No"], "changed if the site chose Yes")
+        self.assertEqual((await self.ask(asml, kind="listbox", value="Yes", fields=[{"uid": "f1"}]))[0], ["Yes"], "your own change stays")
+        self.assertEqual((await self.ask(asml, ["Yes"], "listbox"))[0], [])
+        self.assertEqual((await self.ask("Would you like to opt out of joining our talent community?", ["Yes", "No"]))[0], [])
+
+    async def test_highest_education(self):
+        q, bs = "What is your highest level of education?", "Bachelor\u2019s degree"
+        for options, want in ((["High School", "Associate\u2019s degree", bs, "Master\u2019s degree"], bs), (["HS", "Bachelors", "Masters"], "Bachelors"),
+                              (["Bachelor of Arts", "Bachelor of Science", "MS"], "Bachelor of Science"), (["BS/BA", "MS", "PhD"], "BS/BA"),
+                              ([bs, "Bachelor\u2019s degree (in progress)"], "Bachelor\u2019s degree (in progress)"),
+                              (["Some college", "4-year degree", "Graduate degree"], "4-year degree")):
+            self.assertEqual((await self.ask(q, options, "listbox", degree="Bachelor of Science", enrolled="Yes"))[0], [want])
+        self.assertEqual((await self.ask(q, kind="listbox"))[0], ["Bachelor's degree"], "choices that couldn't be read yet")
+        self.assertEqual((await self.ask(q, kind="text"))[0], ["Bachelor's degree (in progress)"])
+        # A finished degree is a different question, with its own answer.
+        values, _, _ = await self.ask("Highest level of education completed", ["High School Diploma", bs], education_done="High school diploma or GED")
+        self.assertEqual(values, ["High School Diploma"])
+        for other in ("What was the major of your highest degree?", "Name of the school for your highest degree"):
+            self.assertEqual((await self.ask(other, kind="text"))[0], [], other)
 
     async def test_topics_go_to_the_right_answer(self):
         for q, key in (("Are you able to perform the essential functions of the job, with or without accommodation?", "essential_functions"),

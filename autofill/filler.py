@@ -9,7 +9,7 @@ from pathlib import Path
 
 from playwright.async_api import Error as PWError, Frame, Locator, Page
 
-from .policy import match_option, pick_source
+from .policy import match_option, pick_degree, pick_refusal, pick_source
 
 FORMS_JS = (Path(__file__).parent / "forms.js").read_text("utf-8")
 SKIP_FRAMES = re.compile(r"captcha|google\.com|gstatic|doubleclick|facebook|intercom|stripe\.com|hotjar", re.I)
@@ -221,8 +221,7 @@ async def _pick(page: Page, loc: Locator, field: dict, values: list[str]) -> tup
                 await page.wait_for_timeout(200)
                 opts = await _visible_options(loc)
                 texts = await _texts(opts)
-                chosen = pick_source(texts) if field.get("category") == "source" else None
-                chosen = chosen or match_option(value, texts, strict=query is None)
+                chosen = value if value in texts else _special(field, value, texts) or match_option(value, texts, strict=query is None)
                 if chosen:
                     break
                 if query is None and opts:
@@ -240,6 +239,16 @@ async def _pick(page: Page, loc: Locator, field: dict, values: list[str]) -> tup
         if not chosen:
             return False, f"Couldn't find {value[:60]!r} in the list"
     return True, ""
+
+
+def _special(field: dict, value: str, texts: list[str]) -> str | None:
+    """Choices picked by meaning, for lists that couldn't be read beforehand."""
+    category = field.get("category")
+    if category == "source":
+        return pick_source(texts)
+    if category == "education":
+        return pick_degree(value, texts, field.get("now", ""))
+    return pick_refusal(texts) if category == "opt_in" and value == "No" else None
 
 
 async def _drill_down(page: Page, loc: Locator, field: dict, value: str, before: list[str]) -> bool:

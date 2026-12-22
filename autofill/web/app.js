@@ -52,9 +52,8 @@ function day(t) {
   const d = new Date(t * 1000), days = daysOld(t);
   return days === 0 ? 'Today' : days === 1 ? 'Yesterday' : d.toLocaleDateString([], { weekday: 'long', month: 'short', day: 'numeric' });
 }
-const LABEL = { opened: 'To decide', queued: 'Waiting', filling: 'Filling in', login: 'Sign in', needs_you: 'Needs you', ready: 'Ready', error: 'Problem', submitted: 'Applied' };
+const LABEL = { opened: 'Saved', queued: 'Waiting', filling: 'Filling in', login: 'Sign in', needs_you: 'Needs you', ready: 'Ready', error: 'Problem', submitted: 'Applied' };
 const jobFor = id => jobs.find(j => j.id === id || j.link === id);
-const waiting = () => jobs.filter(j => j.status !== 'submitted');
 
 function prose(text) {
   const box = h('div', { className: 'desc' });
@@ -140,8 +139,8 @@ function listAlerts(force) {
   const top = box.scrollTop, found = hits(), out = [];
   if (isLink()) {
     box.replaceChildren(h('div', { className: 'empty' }, h('button', { className: 'btn main', onclick: attempt(async () => {
-      const r = await api('/api/add', { url: words.trim() }); words = ''; location.hash = 'queue/' + r.id;
-    }) }, 'Add this link to the queue')));
+      const r = await api('/api/add', { url: words.trim() }); words = ''; location.hash = (jobFor(r.id) || { status: 'opened' }).status === 'opened' ? 'saved/' + r.id : 'queue/' + r.id;
+    }) }, 'Save this link')));
     return;
   }
   const counts = {};
@@ -172,9 +171,11 @@ document.addEventListener('visibilitychange', () => {
   else { seen = +(localStorage.seen || seen); tick(); loadFeed().catch(() => {}); }
 });
 
-// ------------------------------------------------------------------- queue
-const GROUPS = [['Needs you', ['needs_you', 'login', 'error']], ['Ready to submit', ['ready']], ['Filling in', ['filling', 'queued']], ['To decide', ['opened']]];
-const ordered = () => GROUPS.flatMap(([, st]) => jobs.filter(j => st.includes(j.status)));
+// --------------------------------------------------------- saved and queue
+const GROUPS = [['Needs you', ['needs_you', 'login', 'error']], ['Ready to submit', ['ready']], ['Filling in', ['filling', 'queued']]];
+const groups = () => tab === 'saved' ? [['Saved', ['opened']]] : GROUPS;
+const isList = () => tab === 'saved' || tab === 'queue';
+const ordered = () => groups().flatMap(([, st]) => jobs.filter(j => st.includes(j.status)));
 function drawQueue() {
   if (!picked && innerWidth > 860) picked = (ordered()[0] || {}).id || null;
   main.replaceChildren(h('div', { className: 'split' + (picked ? ' open' : '') },
@@ -186,18 +187,18 @@ function listQueue() {
   const box = $('.list'), stamp = picked + jobs.map(j => j.id + j.status + j.message + j.title).join();
   if (!box || stamp === listed) return;
   listed = stamp;
-  const out = GROUPS.flatMap(([name, st]) => {
+  const out = groups().flatMap(([name, st]) => {
     const mine = jobs.filter(j => st.includes(j.status));
-    return mine.length ? [h('h2', {}, name, h('span', {}, mine.length)), ...mine.map(j => row(j, j.id, { sub: j.message, tag: false }))] : [];
+    return mine.length ? [h('h2', {}, name, h('span', {}, mine.length)), ...mine.map(j => row(j, j.id, { sub: tab === 'queue' && j.message, time: tab === 'saved' && shortDate(j.added), tag: false }))] : [];
   });
-  box.replaceChildren(...(out.length ? out : [h('p', { className: 'empty' }, 'Your queue is empty. Press Fill it in or Save for later on an alert.')]));
+  box.replaceChildren(...(out.length ? out : [h('p', { className: 'empty' }, tab === 'saved' ? 'Nothing saved yet. Press Save on an alert to keep it here.' : 'Your queue is empty. Press Fill it in on an alert or a saved job.')]));
 }
 
 // ------------------------------------------------------------------ detail
 function pick(id) {
   picked = id; dirty.clear();
   $('.split').classList.toggle('open', !!id);
-  if (tab === 'queue') { history.replaceState(null, '', '#queue' + (id ? '/' + id : '')); listQueue(); } else listAlerts();
+  if (isList()) { history.replaceState(null, '', '#' + tab + (id ? '/' + id : '')); listQueue(); } else listAlerts();
   detail(true).catch(() => {});
 }
 async function detail(force) {
@@ -238,24 +239,31 @@ const posting = url => h('a', { className: 'btn', href: url, target: '_blank', r
 
 async function take(role, start) {
   const r = await api('/api/add', { url: role.url, company: role.company, title: role.title, start });
-  toast(start ? `Filling in ${role.company}. You can keep browsing` : 'Saved to your queue');
+  toast(start ? `Filling in ${role.company}. You can keep browsing` : `Saved ${role.company}`);
   await tick(true);
   return r;
 }
 function showRole(box, role, p) {
   box.replaceChildren(back(),
     heading(role),
-    h('div', { className: 'acts' }, btn('Fill it in', () => take(role, true), 'main', 'F'), btn('Save for later', () => take(role, false), '', 'S'), posting((p && p.url) || role.url)),
+    h('div', { className: 'acts' }, btn('Fill it in', () => take(role, true), 'main', 'F'), btn('Save', () => take(role, false), '', 'S'), posting((p && p.url) || role.url)),
     facts(['Location', role.locations.join(' / ')], ['Sent to Discord', role.at && `${day(role.at)}, ${clock(role.at)}`], ['Posted', role.posted && (dateOnly(role) ? day(postedAt(role)) : `${day(role.posted)}, ${clock(role.posted)}`)], ['Apply on', p && siteName(p.host)]),
     role === linked ? h('p', { className: 'status' }, `This link isn\u2019t in your Discord alerts yet. It goes to ${new URL(role.url).host}. Only add it if you opened it from Discord.`) : '',
     p && p.closed && h('p', { className: 'status error' }, 'This posting looks closed.') || '',
     !p ? h('p', { className: 'desc meta' }, 'Loading the posting\u2026') : p.description ? prose(p.description) : h('p', { className: 'desc meta' }, 'There\u2019s no preview for this site. Open the posting to read it.'));
 }
 async function act(job, name) { await api(`/api/job/${job.id}/do/${name}`, {}); await tick(true); }
+function pickNext(job) {
+  if (!isList()) return;
+  const l = ordered(), i = l.findIndex(j => j.id === job.id);
+  picked = ((l[i + 1] || l[i - 1]) || {}).id || null;
+  dirty.clear();
+  history.replaceState(null, '', '#' + tab + (picked ? '/' + picked : ''));
+}
 async function remove(job) {
-  if (tab === 'queue') { const l = ordered(), i = l.findIndex(j => j.id === job.id); picked = ((l[i + 1] || l[i - 1]) || {}).id || null; dirty.clear(); history.replaceState(null, '', '#queue' + (picked ? '/' + picked : '')); }
+  pickNext(job);
   await act(job, 'remove');
-  toast(`Removed ${job.company}`, 'Undo', attempt(async () => { await act(job, 'undo'); if (tab === 'queue') pick(job.id); }));
+  toast(`Removed ${job.company}`, 'Undo', attempt(async () => { await act(job, 'undo'); if (isList()) pick(job.id); }));
 }
 function showJob(box, job) {
   const s = job.status, live = job.tab_open, go = (label, name, cls, key) => btn(label, () => act(job, name), cls, key);
@@ -263,12 +271,16 @@ function showJob(box, job) {
   const drop = (label = 'Remove') => btn(label, () => remove(job), '', 'R');
   const again = main => go('Fill again', 'refill', main && 'main'), sent = go('I submitted it', 'submitted');
   const acts = {
-    opened: [go('Yes, fill it in', 'yes', 'main', 'F'), drop('No, remove it'), posting(job.url)],
+    opened: [btn('Fill it in', async () => {
+      if (tab === 'saved') pickNext(job);
+      await act(job, 'yes');
+      toast(`Filling in ${job.company}`, 'Open queue', () => { location.hash = 'queue/' + job.id; });
+    }, 'main', 'F'), drop(), posting(job.url)],
     queued: [drop('Stop and remove')], filling: [show, drop('Stop and remove')], login: [show, drop('Stop and remove')],
     needs_you: [show, live && go('Keep filling', 'continue'), !live && again(true), sent, drop()],
     ready: [show, !live && again(true), sent, drop()],
     error: [again(true), show, posting(job.url), drop()],
-    submitted: [posting(job.url), go('Move back to queue', 'reopen')],
+    submitted: [posting(job.url), go('Move back to Saved', 'reopen')],
   }[s];
   box.replaceChildren(back(), heading(job),
     h('div', { className: 'acts' }, acts),
@@ -335,18 +347,34 @@ function question(job, f, needs) {
 }
 
 // ----------------------------------------------------------------- applied
+const OUTCOMES = ['Submitted', 'Interviewing', 'Offer', 'Rejected'];
+const shortDate = t => new Date(t * 1000).toLocaleDateString('en-US', { month: 'numeric', day: 'numeric', year: '2-digit' });
+function outcome(j) {
+  const now = j.outcome || OUTCOMES[0];
+  const box = h('select', { className: now.toLowerCase(), 'aria-label': `Status of ${j.company}`, onchange: async () => {
+    try { await api(`/api/job/${j.id}/outcome`, { outcome: box.value }); } catch (e) { toast(e.message); box.value = now; }
+    await tick();
+  } }, OUTCOMES.map(o => h('option', { value: o, selected: o === now }, o)));
+  return box;
+}
 function drawApplied() {
   const done = jobs.filter(j => j.status === 'submitted').sort((a, b) => (b.applied || b.updated) - (a.applied || a.updated));
-  const stamp = 'applied' + done.map(j => j.id).join();
+  const stamp = 'applied' + JSON.stringify(done.map(j => [j.id, j.company, j.title, j.locations, j.applied, j.outcome]));
   if (stamp === drawn) return;
   drawn = stamp;
   const week = done.filter(j => (j.applied || j.updated) > Date.now() / 1000 - 7 * 86400).length;
   main.replaceChildren(h('div', { className: 'page' }, h('div', {}, h('h2', {}, 'Applied'),
     done.length ? h('div', { className: 'count' }, h('div', {}, h('b', {}, done.length), h('span', {}, 'in total')), h('div', {}, h('b', {}, week), h('span', {}, 'in the last 7 days')))
       : h('p', { className: 'sub' }, 'Applications you submit show up here.'),
-    h('section', {}, done.map(j => h('div', { className: 'app' }, h('b', {}, j.company), h('a', { href: j.url, target: '_blank', rel: 'noopener noreferrer' }, j.title),
-      h('span', { className: 'meta' }, new Date((j.applied || j.updated) * 1000).toLocaleDateString([], { month: 'short', day: 'numeric' })),
-      h('button', { className: 'link', onclick: attempt(() => remove(j)) }, 'Remove')))))));
+    done.length ? h('div', { className: 'sheet' }, h('table', {},
+      h('thead', {}, h('tr', {}, ['Company', 'Position', 'Date Applied', 'Location', 'Application Status'].map(t => h('th', { scope: 'col' }, t)), h('td', {}))),
+      h('tbody', {}, done.map(j => h('tr', {},
+        h('td', {}, h('b', {}, j.company)),
+        h('td', {}, h('a', { href: j.url, target: '_blank', rel: 'noopener noreferrer' }, j.title)),
+        h('td', {}, shortDate(j.applied || j.updated)),
+        h('td', {}, (j.locations || []).join(' / ')),
+        h('td', {}, outcome(j)),
+        h('td', {}, h('button', { className: 'link', onclick: attempt(() => remove(j)) }, 'Remove'))))))) : '')));
 }
 
 // ----------------------------------------------------------------- profile
@@ -423,13 +451,15 @@ async function tick(force) {
     : [`Before the first fill, add your ${missing.join(', ')} in `, h('a', { href: '#profile' }, 'Profile'), '.']));
   if (down) return;
   for (const j of jobs) if (j.status === 'submitted' && ['ready', 'needs_you'].includes(before.get(j.id))) toast(`${j.company} moved to Applied`);
-  const q = waiting().length, hot = jobs.filter(j => ['needs_you', 'login', 'ready', 'error'].includes(j.status)).length;
+  const saved = jobs.filter(j => j.status === 'opened').length, done = jobs.filter(j => j.status === 'submitted').length;
+  const q = jobs.length - saved - done, hot = jobs.filter(j => ['needs_you', 'login', 'ready', 'error'].includes(j.status)).length;
   $('#n-queue').textContent = q || ''; $('#n-queue').className = hot ? 'hot' : '';
-  $('#n-applied').textContent = jobs.length - q || '';
+  $('#n-saved').textContent = saved || '';
+  $('#n-applied').textContent = done || '';
   document.title = hot ? `(${hot}) Internships` : 'Internships';
   if (tab === 'alerts') listAlerts();
-  if (tab === 'queue') {
-    if (picked && !jobs.some(j => j.id === picked)) { picked = null; dirty.clear(); }
+  if (isList()) {
+    if (picked && !ordered().some(j => j.id === picked)) { picked = null; dirty.clear(); }
     if (!picked && innerWidth > 860) picked = (ordered()[0] || {}).id || null;
     $('.split').classList.toggle('open', !!picked);
     listQueue();
@@ -441,10 +471,10 @@ function route() {
   dirty.clear(); drawn = ''; listed = '';
   linked = readLink(location.hash);
   if (tab === 'alerts' && !['alerts', 'new'].includes(name) && feed.roles.length) localStorage.seen = feed.roles[0].at;
-  tab = ['queue', 'applied', 'profile'].includes(name) ? name : 'alerts';
-  picked = tab === 'queue' && id ? id : linked && linked.id;
+  tab = ['saved', 'queue', 'applied', 'profile'].includes(name) ? name : 'alerts';
+  picked = isList() && id ? id : linked && linked.id;
   document.querySelectorAll('.top a').forEach(a => a.dataset.tab === tab ? a.setAttribute('aria-current', 'page') : a.removeAttribute('aria-current'));
-  ({ alerts: drawAlerts, queue: drawQueue, applied: drawApplied, profile: attempt(drawProfile) })[tab]();
+  ({ alerts: drawAlerts, saved: drawQueue, queue: drawQueue, applied: drawApplied, profile: attempt(drawProfile) })[tab]();
 }
 function step(by) {
   const ids = tab === 'alerts' ? hits().map(keyOf) : ordered().map(j => j.id);
@@ -456,7 +486,7 @@ function step(by) {
   if (el) el.scrollIntoView({ block: 'nearest' });
 }
 addEventListener('keydown', e => {
-  if (e.metaKey || e.ctrlKey || e.altKey || !['alerts', 'queue'].includes(tab)) return;
+  if (e.metaKey || e.ctrlKey || e.altKey || !['alerts', 'saved', 'queue'].includes(tab)) return;
   const typing = /INPUT|TEXTAREA|SELECT/.test(e.target.tagName);
   if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { if (typing && e.target.id !== 'find') return; e.preventDefault(); if (typing) e.target.blur(); return step(e.key === 'ArrowDown' ? 1 : -1); }
   if (typing) return;

@@ -16,6 +16,12 @@ BLOCKED = _rx(r"\bssn\b|social security|national id|date of birth|\bdob\b|birth 
 # Marketing / talent-pool opt-ins: optional, left unticked.
 OPT_IN = _rx(r"text messages?|\bsms\b|whatsapp|marketing|newsletter|talent (community|pool|network)|"
              r"(contact|notify|email) me (about|when|with)|future (job |career )?(opportunit|opening|role|position)")
+# Joining a company's talent community: answered from Profile, "No" unless you change it.
+TALENT = _rx(r"\b(join|joining|sign(ed)? up|subscribe|become|enrol\w*|opt(ing)? ?-?in|(be|being) (added|included|part)|add me|include me|member)\b.{0,80}"
+             r"\btalent (community|communities|pool|network|pipeline|bank)|^\W*(\S+ ){0,4}talent (community|pool|network|pipeline|bank)\W*$")
+# Worded so that "No" would sign you up.
+REVERSED = _rx(r"\b(like|want|wish|prefer|choose|request|elect) (to )?(opt.?out|not|unsubscribe|be removed)|^\W*(opt.?out|do not|don.?t|unsubscribe)|\b(not|never) (want|wish|like) to")
+REFUSE = _rx(r"^\W*(no\b|not (interested|now|at this time)|i (do not|don.?t|decline|would not|am not)|do not|don.?t|decline|opt.?out)")
 # Legal statements made in your name.
 ATTEST = _rx(r"\bi (hereby )?(certify|attest|acknowledge|agree|consent|confirm|declare|understand|have read)|"
              r"do you (agree|consent|acknowledge)|privacy (policy|notice|statement)|terms (of|and)|"
@@ -49,6 +55,12 @@ PERSONAL_KEYS = [
     ("pay", _rx(r"salary|compensation|\bpay\b|hourly rate|rate of pay")),
     ("terminated", _rx(r"terminated|dismissed|disciplinary|fired from|asked to resign")),
 ]
+EDUCATION = _rx(r"highest\b.{0,40}\b(education|degree|qualification)|\b(level|degree) of education|\beducation(al)? (level|attainment)")
+# About that degree, not its level: "What was the major of your highest degree?"
+NOT_LEVEL = _rx(r"^\W*if\b|\b(major|field|institution|university|gpa|grade|date|year|when|where|discipline|subject|name)\b|(?<!high )\bschool\b")
+# Asks about a degree you already have, not the one you're working on.
+FINISHED = _rx(r"complet|attained|earned|obtained|achieved|received|finished|conferred|awarded|\bhold\b")
+UNDERWAY = _rx(r"pursuing|in progress|working (on|toward)|enrolled|current(ly)? (stud|attend)|expect")
 ESSENTIAL = _rx(r"\bable to perform\b.{0,60}\b(functions?|duties|job)\b|perform the essential (functions|duties)")
 SOURCE = _rx(r"^(?!if\b).*how (did|have) you (first |originally |initially )?(hear|learn|find|discover|come across|become aware)|"
              r"^(?!if\b).*where did you (first )?(hear|learn|find|see)|^hear about (us|this)|^((application|recruiting|recruitment|referral|candidate) )?source$")
@@ -106,7 +118,8 @@ STANDARD = [
 
 def classify(field: dict) -> tuple[str, str | None]:
     """-> (category, profile key). Categories: blocked, opt_in, attest,
-    personal, eligibility, demographic, file, standard, essay, general."""
+    source, today, education, personal, eligibility, demographic, file, standard,
+    essay, general."""
     label = field["label"]
     text = f"{label} {field.get('help', '')}"
     if field["kind"] == "file":
@@ -121,6 +134,10 @@ def classify(field: dict) -> tuple[str, str | None]:
         return "source", None
     if field["kind"] == "text" and TODAY.search(label):
         return "today", None
+    if TALENT.search(label):  # before STATEMENT: "By selecting yes, you confirm that you want to join..."
+        return "opt_in", "talent_community"
+    if len(label) <= 200 and EDUCATION.search(label) and not NOT_LEVEL.search(label):
+        return "education", "education_done" if FINISHED.search(label) and not UNDERWAY.search(label) else "education_level"
     if STATEMENT.search(label) and len(label) > 160 and not STATUS_CLAIM.search(label):
         return "attest", None  # it may mention convictions, pay or race, but it's still a statement
     if ESSENTIAL.search(label):  # often adds "with or without accommodation"
@@ -166,6 +183,39 @@ def pick_source(options: list[str], company: str = "") -> str | None:
             if test(o.strip()):
                 return o
     return None
+
+
+def pick_refusal(options: list[str]) -> str | None:
+    """The one choice that turns an offer down."""
+    hits = [o for o in options if _norm(o) == "no"] or [o for o in options if REFUSE.search(o)]
+    return hits[0] if len(hits) == 1 else None
+
+
+LEVELS = [
+    ("some", _rx(r"^some (college|university|undergrad)")),
+    ("doctor", _rx(r"doctor|\bph\.?d")),
+    ("master", _rx(r"master|\bm\.?(s|a|sc|eng|ba)\b|^graduate")),
+    ("associate", _rx(r"associate|\ba\.s\b|\ba\.?a\b|(2|two).year")),
+    ("bachelor", _rx(r"bachelor|\bb\.?(s|a|sc|eng)\b|undergrad|(4|four).year|college degree|university degree")),
+    ("school", _rx(r"high.?school|\bged\b|secondary")),
+]
+
+
+def _level(text: str) -> str | None:
+    return next((name for name, rx in LEVELS if rx.search(text.strip())), None)
+
+
+def pick_degree(value: str, options: list[str], now: str = "") -> str | None:
+    """The choice for this level of education, however the form words it.
+    `now` is the degree you're still working on, if that's what `value` is:
+    then "in progress" choices win, and ones that say it's finished are out."""
+    hits = [o for o in options if _level(value) and _level(o) == _level(value)]
+    if now:
+        hits = [o for o in hits if UNDERWAY.search(o) or re.search(r"current|candidate", o, re.I)] or [
+            o for o in hits if not re.search(r"complet|earned|obtained|graduated|conferred|awarded", o, re.I)]
+    if not hits:
+        return None
+    return match_option(value, hits) or (now and match_option(now, hits)) or min(hits, key=len)
 
 
 def _norm(s: str) -> str:

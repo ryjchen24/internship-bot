@@ -67,13 +67,15 @@ const next=t=>`<button type=button data-automation-id=pageFooterNextButton oncli
 const lb=(id,l,o)=>`<div data-automation-id="formField-${id}"><label data-automation-id=formLabel>${l}<abbr title=required>*</abbr></label>
   <button type=button id=${id} aria-haspopup=listbox aria-label="${l} Select One Required" onclick="pop('${id}',${JSON.stringify(o).replace(/"/g,"'")})">Select One</button></div>`;
 function pop(id,o){document.querySelectorAll('[role=listbox]').forEach(x=>x.remove());const d=document.createElement('ul');d.setAttribute('role','listbox');
-  o.forEach(t=>{const li=document.createElement('li');li.setAttribute('role','option');li.textContent=t;li.onclick=()=>{document.getElementById(id).textContent=t;d.remove()};d.append(li)});document.body.append(d);
+  o.forEach(t=>{const li=document.createElement('li');li.setAttribute('role','option');li.textContent=t;li.onclick=()=>{document.getElementById(id).textContent=t;(window.chose||={})[id]=t;d.remove()};d.append(li)});document.body.append(d);
   document.addEventListener('keydown',e=>{if(e.key==='Escape')d.remove()},{once:true})}
 const S=[
 ()=>`<a data-automation-id=autofillWithResume role=button onclick=go() href=#>Autofill with Resume</a><a data-automation-id=applyManually role=button href=#>Apply Manually</a>`,
 ()=>`<div data-automation-id=formField-email><label>Email</label><input data-automation-id=email type=text></div><input type=password><button data-automation-id=signInSubmitButton type=button onclick=go()>Sign In</button>`,
 ()=>bar(1)+`<div data-automation-id=formField-fn><label for=fn>First Name<abbr title=required>*</abbr></label><input id=fn></div>`+lb('src','How Did You Hear About Us?',['Job Board','Employee Referral'])+next('Save and Continue'),
-()=>bar(2)+lb('auth','Are you legally authorized to work in the United States?',['Yes','No'])+next('Save and Continue'),
+()=>bar(2)+lb('auth','Are you legally authorized to work in the United States?',['Yes','No'])
+  +lb('talent','By selecting yes, you confirm that you want to join the ASML Global Talent Community and you\u2019ve read and understood the terms and benefits of the ASML Global Talent Community and Privacy Notice for Applicants:',['Yes','No'])
+  +lb('edu','What is your highest level of education?',['High School','Associate\u2019s degree','Bachelor\u2019s degree','Master\u2019s degree'])+next('Save and Continue'),
 ()=>bar(3)+`<div data-automation-id=formField-terms><label><input type=checkbox id=terms required> I have read and agree to the terms and conditions</label></div>`+next('Save and Continue'),
 ()=>bar(4)+`<p>Check your answers</p><button type=button data-automation-id=pageFooterNextButton onclick="fetch('/submit',{method:'POST'})">Submit</button>`];
 function go(){ if(step===2&&!document.getElementById('fn').value){app.insertAdjacentHTML('beforeend','<div data-automation-id=errorBanner>First Name is required</div>');return}

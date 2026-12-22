@@ -10,7 +10,7 @@ import sources
 
 from . import config
 
-# opened -> queued -> filling -> login | needs_you | ready | error -> submitted
+# opened (shown as Saved) -> queued -> filling -> login | needs_you | ready | error -> submitted
 # "removed" is hidden at once and deleted a few seconds later, so it can be undone.
 ACTIVE = ("opened", "queued", "filling", "login", "needs_you", "ready", "error")
 

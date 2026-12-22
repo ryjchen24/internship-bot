@@ -333,7 +333,7 @@ class Engine:
             try:
                 missing = profile_mod.missing_basics(profile_mod.load())
                 if missing:
-                    raise Stop("opened", f"Add your {', '.join(missing)} in Profile first, then press Yes")
+                    raise Stop("error", f"Add your {', '.join(missing)} in Profile first, then press Fill again")
                 job = self.store.get(jid)
                 self.store.set(jid, status="filling", message="Opening the application")
                 page = await self.page_for(jid) if resume or own_chrome.load() else None

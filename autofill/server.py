@@ -25,6 +25,7 @@ log = logging.getLogger("server")
 WEB = Path(__file__).parent / "web"
 FEED_MAX_AGE = 60
 UNDO_SECONDS = 10
+OUTCOMES = ("Submitted", "Interviewing", "Offer", "Rejected")
 STORE, ENGINE, TASKS, FEED, PREVIEWS = (web.AppKey(n, object) for n in ("store", "engine", "tasks", "feed", "previews"))
 
 CSP = ("default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; "
@@ -48,7 +49,7 @@ async def protect(request: web.Request, handler):
 
 
 def summary(job: dict) -> dict:
-    return {k: job.get(k) for k in ("id", "url", "company", "title", "status", "message", "added", "updated", "locations", "link", "applied")} | {
+    return {k: job.get(k) for k in ("id", "url", "company", "title", "status", "message", "added", "updated", "locations", "link", "applied", "outcome")} | {
         "host": urlparse(job["url"]).netloc, "ats": postings.parse(job["url"])["ats"]}
 
 
@@ -146,6 +147,15 @@ async def act(request):
             return web.json_response({"error": "That tab was closed. Press Fill again to reopen it"}, status=409)
     else:
         raise web.HTTPNotFound()
+    return web.json_response({"ok": True})
+
+
+async def set_outcome(request):
+    """What came of an application you sent."""
+    job, outcome = job_or_404(request), (await request.json()).get("outcome")
+    if outcome not in OUTCOMES or job["status"] != "submitted":
+        raise web.HTTPBadRequest(text="Unknown status")
+    request.app[STORE].set(job["id"], outcome=outcome)
     return web.json_response({"ok": True})
 
 
@@ -335,6 +345,7 @@ def make_app() -> web.Application:
         web.get("/api/job/{id}", get_job),
         web.post("/api/job/{id}/field", edit_field),
         web.post("/api/job/{id}/do/{action}", act),
+        web.post("/api/job/{id}/outcome", set_outcome),
         web.get("/api/profile", get_profile),
         web.post("/api/profile", save_profile),
         web.post("/api/resume", upload_resume),

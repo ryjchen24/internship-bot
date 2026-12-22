@@ -33,7 +33,9 @@ FIELDS = [
     ("class_year", "Current year (e.g. Sophomore)", "Education", None),
     ("enrolled", "Currently enrolled in a degree program?", "Education", YES_NO),
     ("returning", "Going back to school after the internship?", "Education", YES_NO),
-    ("education_done", "Highest education finished so far", "Education",
+    ("education_level", "Highest level of education, counting the degree you're in now", "Education",
+     ["", "High school diploma or GED", "Some college", "Associate's degree", "Bachelor's degree", "Master's degree", "Doctorate"]),
+    ("education_done", "Highest degree or diploma already finished", "Education",
      ["", "High school diploma or GED", "Some college", "Associate's degree", "Bachelor's degree", "Master's degree"]),
     ("us_authorized", "Legally authorized to work in the US?", "Work eligibility", YES_NO),
     ("needs_sponsorship", "Need visa sponsorship now or in the future?", "Work eligibility", YES_NO),
@@ -68,6 +70,7 @@ FIELDS = [
     ("offers", "Any outstanding offers or deadlines?", "Preferences", YES_NO),
     ("office_choices", "Preferred locations, best first", "Preferences", None),
     ("languages", "Languages you speak, and how well", "Preferences", None),
+    ("talent_community", "Join a company's talent community when asked?", "Preferences", YES_NO),
     ("heard_from", "\"How did you hear about us?\"", "Preferences", None),
     ("pronouns", "Pronouns", "Voluntary questions", None),
     ("gender", "Gender", "Voluntary questions", None),
@@ -84,6 +87,8 @@ DEFAULTS = {
     "country": "United States",
     "phone_type": "Mobile",
     "heard_from": "Company careers page",  # else their job board
+    "education_level": "Bachelor's degree",
+    "talent_community": "No",
     "about": "",             # free text the drafts can draw on
     "cover_letter": "when_offered",  # when_offered | when_required | never
     "accept_terms": False,   # tick privacy/terms/certify boxes for me

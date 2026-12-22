@@ -228,6 +228,7 @@ class EngineTests(unittest.IsolatedAsyncioTestCase):
             await self.engine.tasks[jid]
         job = self.store.get(jid)
         self.assertEqual((job["status"], job["message"]), ("ready", "On the Review page. Check it and submit"))
+        self.assertEqual(await page.evaluate("window.chose"), {"src": "Job Board", "auth": "Yes", "talent": "No", "edu": "Bachelor\u2019s degree"})
         self.assertEqual({f["section"] for f in job["fields"]}, {"My Information", "Application Questions", "Voluntary Disclosures"})
 
 

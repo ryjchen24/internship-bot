@@ -97,12 +97,27 @@ def _valid(f: dict, values: list[str]) -> list[str] | None:
     return None if not picks or None in picks else picks
 
 
+def _join_answer(f: dict, want: str) -> str | None:
+    """Yes or No to joining a talent community, or None to leave it to you."""
+    if not want or policy.REVERSED.search(f["label"]):
+        return None
+    if f["kind"] == "checkbox":  # already unticked is already No
+        return want if want == "Yes" or f.get("value") else None
+    if f["kind"] not in ("radio", "yesno", "select", "listbox", "combobox"):
+        return None
+    if not f.get("options"):
+        return want
+    return policy.pick_refusal(f["options"]) if want == "No" else policy.match_option(want, f["options"])
+
+
 async def decide(fields: list[dict], job: dict, memory: dict, saved: dict, page_text: str) -> tuple[dict, float]:
     """{uid: {values, basis, note}} for every field, plus model cost."""
     p = profile_mod.load()
     foreign = is_clearly_foreign(job.get("locations") or [])
     no_ai = bool(policy.NO_AI.search(page_text) or policy.NO_AI.search(job.get("description") or ""))
     out, to_map, to_draft = {}, [], []
+    # Seen on an earlier pass, so what's in the form now may be your own choice.
+    handled = {f["uid"] for f in job.get("fields") or []}
 
     for f in fields:
         uid, (cat, key) = f["uid"], policy.classify(f)
@@ -120,6 +135,11 @@ async def decide(fields: list[dict], job: dict, memory: dict, saved: dict, page_
         if cat == "blocked":
             out[uid] = result(note="Sensitive, so this is never filled for you")
             continue
+        if key == "talent_community" and not (f.get("value") and uid in handled):  # even if the site picked Yes by itself
+            hit = _join_answer(f, p[key]) if not _remembered(f, memory) else None
+            if hit:
+                out[uid] = result([hit], "profile")
+                continue
         if f.get("value"):
             # Put there by the site's own resume reader or an earlier application.
             mine = _standard(f, key, p) if cat == "standard" else ""
@@ -144,7 +164,21 @@ async def decide(fields: list[dict], job: dict, memory: dict, saved: dict, page_
                 out[uid] = result(picks, "remembered")
                 continue
         if cat == "opt_in":
-            out[uid] = result(note="Optional sign-up, left off")
+            unclear = key and f["required"] and p[key]
+            out[uid] = result(note=f"Couldn't tell which choice means {p[key]}, so answer this yourself" if unclear else "Optional sign-up, left off")
+        elif cat == "education":
+            now = (p["degree"] or "degree") if key == "education_level" and p["enrolled"] != "No" else ""
+            hit = policy.pick_degree(p[key], f.get("options") or [], now)
+            f["now"] = now  # the filler needs it if the choices only show up later
+            if not p[key]:
+                to_map.append(f)
+            elif hit:
+                out[uid] = result([hit], "profile")
+            elif not f.get("options") and f["kind"] in ("text", "combobox", "listbox"):
+                out[uid] = result([p[key] + (" (in progress)" if now and p["enrolled"] == "Yes" and f["kind"] == "text" else "")], "profile")
+            else:
+                f["profile_answer"] = f"{profile_mod.LABELS[key]}: {p[key]}"
+                to_map.append(f)
         elif cat == "source":
             own = not p["heard_from"] or policy.OWN_SITE.search(p["heard_from"])
             hit = policy.pick_source(f.get("options") or [], job["company"]) if own else None
