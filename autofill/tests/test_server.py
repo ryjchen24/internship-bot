@@ -60,6 +60,16 @@ class ServerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.client.post("/api/profile", headers=W | {"Origin": "https://evil.com"}, json={})).status, 403)
         self.assertEqual((await self.client.post("/api/profile", headers=W | {"Origin": f"http://{H['Host']}"}, json={})).status, 200)
 
+    async def test_resume_preview_opens_instead_of_downloading(self):
+        self.addCleanup(lambda: [f.unlink() for f in config.FILES_DIR.glob("resume/*")])
+        profile_mod.set_resume("My R\u00e9sum\u00e9.pdf", b"%PDF-1.4 mine")
+        r = await self.client.get("/api/resume", headers=H)
+        self.assertEqual((r.status, r.content_type, await r.read()), (200, "application/pdf", b"%PDF-1.4 mine"))
+        self.assertTrue(r.headers["Content-Disposition"].startswith("inline"))
+        self.assertEqual((await self.client.get("/api/resume", headers={"Host": "evil.com"})).status, 403)
+        profile_mod.set_resume("Resume.docx", b"word")
+        self.assertEqual((await self.client.get("/api/resume", headers=H)).status, 404)
+
     async def test_discord_link_shows_the_job_but_changes_nothing(self):
         # Any website can send the browser to /open, so it must not touch the queue.
         sent = {"u": "https://jobs.example.com/1?a=b&c=50%25#x/y", "c": "A&B + Co=", "t": "Intern (R/D) 100% é?#"}

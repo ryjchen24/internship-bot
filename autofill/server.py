@@ -10,7 +10,7 @@ import re
 import sys
 import time
 from pathlib import Path
-from urllib.parse import urlencode, urlparse
+from urllib.parse import quote, urlencode, urlparse
 
 from aiohttp import web
 from yarl import URL
@@ -203,6 +203,16 @@ async def upload_resume(request):
     return web.json_response({"resume": path.name})
 
 
+async def view_resume(request):
+    """The saved PDF itself, shown in the browser's own viewer. Browsers can only
+    download Word files, so those have no preview."""
+    path = profile_mod.resume_path()
+    if not path or path.suffix.lower() != ".pdf":
+        raise web.HTTPNotFound(text="No PDF resume saved")
+    return web.Response(body=path.read_bytes(), content_type="application/pdf",
+                        headers={"Content-Disposition": f"inline; filename*=UTF-8''{quote(path.name)}"})
+
+
 async def read_resume(request):
     try:
         found = await answers.profile_from_resume()
@@ -348,6 +358,7 @@ def make_app() -> web.Application:
         web.post("/api/job/{id}/outcome", set_outcome),
         web.get("/api/profile", get_profile),
         web.post("/api/profile", save_profile),
+        web.get("/api/resume", view_resume),
         web.post("/api/resume", upload_resume),
         web.post("/api/resume/read", read_resume),
         web.post("/api/browser", open_browser),
