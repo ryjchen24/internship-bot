@@ -198,9 +198,29 @@ class EngineTests(unittest.IsolatedAsyncioTestCase):
         # A page whose Continue sends the application is left for you.
         self.assertEqual((await self.run_job("/paged3"))["status"], "ready")
 
-    async def test_workday_waits_for_the_resume_upload(self):
+    async def test_resume_is_not_uploaded_again_when_the_box_is_renamed(self):
+        profile.save({"education_start": "9 2025", "graduation": "12 2028"})
+        job = await self.run_job("/replace")
+        page = self.engine.pages[job["id"]]
+        self.engine.start(job["id"], resume=True)  # Keep filling
+        await self.engine.tasks[job["id"]]
+        self.assertEqual(await page.evaluate("uploads"), ["Test Resume.pdf"])
+        job = self.store.get(job["id"])
+        self.assertEqual([f["state"] for f in job["fields"] if f["kind"] == "file"], ["filled"])
+        self.assertEqual(await page.evaluate("[m, y, sm, em, ey].map(e => e.value)"), ["", "", "09", "12", "2028"], "college dates only")
+        self.assertIn("From \u2014 Month", self.by_label(job), "not Workday's spoken 'current value is'")
+
+    async def test_workday_resume_is_attached_once(self):
         with mock.patch.object(self.engine, "_is_workday", mock.AsyncMock(return_value=True)):
             job = await self.run_job("/wdresume")
+        self.assertEqual((job["status"], job["message"]), ("ready", "On the Review page. Check it and submit"))
+        self.assertEqual(await self.engine.pages[job["id"]].evaluate("uploads"), [1], "Workday had already carried it over")
+        self.assertEqual([f["state"] for f in job["fields"] if f["kind"] == "file"], ["filled", "filled"])
+
+    async def test_workday_waits_for_the_resume_upload(self):
+        with mock.patch.object(self.engine, "_is_workday", mock.AsyncMock(return_value=True)), mock.patch.object(engine_mod, "CARRY_WAIT", 2):
+            job = await self.run_job("/wdresume?nocarry")
+        self.assertEqual(await self.engine.pages[job["id"]].evaluate("uploads"), [1, 2], "this one didn't carry it over")
         self.assertEqual((job["status"], job["message"]), ("ready", "On the Review page. Check it and submit"))
         self.assertEqual([(f["section"], f["state"]) for f in job["fields"]], [("Autofill with Resume", "filled"), ("My Experience", "filled"), ("My Experience", "filled")])
         self.assertEqual(await self.engine.pages[job["id"]].evaluate("window.source"), "Acme Careers Website")

@@ -15,7 +15,7 @@ os.environ.setdefault("AUTOFILL_HOME", tempfile.mkdtemp(prefix="autofill-test-")
 
 from aiohttp.test_utils import TestClient, TestServer  # noqa: E402
 
-from autofill import alerts, answers, config, llm, own_chrome, postings, profile as profile_mod, server  # noqa: E402
+from autofill import alerts, answers, config, llm, own_chrome, policy, postings, profile as profile_mod, server  # noqa: E402
 from autofill.store import job_id  # noqa: E402
 
 H = {"Host": f"localhost:{config.PORT}"}
@@ -239,11 +239,81 @@ class CommonQuestions(unittest.IsolatedAsyncioTestCase):
         q = "How Did You Hear About Us?"
         for options, want in ((["LinkedIn", "Career Fair", "Job Board", "Company Website"], "Company Website"),
                               (["Job Board", "Acme Careers"], "Acme Careers"), (["University Careers Portal", "Indeed", "Job Board"], "Job Board"),
-                              (["Employee Referral", "LinkedIn", "Other"], "Other")):
+                              (["Employee Referral", "LinkedIn", "Other"], "Other"), (["LinkedIn", "Event"], "LinkedIn"),
+                              (["Grace Hopper", "Women in CS Club", "Career Fair", "Handshake"], "Handshake"),
+                              (["Professor", "University event", "Advertisement"], "Advertisement")):
             self.assertEqual((await self.ask(q, options))[0], [want])
-        self.assertEqual((await self.ask(q, ["LinkedIn", "Event"]))[0], [])
+            self.assertEqual((await self.ask(q, options))[2], [], "no need to ask the model")
+        self.assertEqual((await self.ask(q, ["Employee Referral", "Career Fair", "ACM Club"]))[0], [])
+        for other in ("Where did you find this job posting?", "Where did you originally hear about this role?", "How did you find out about Acme?", "How did you learn about this opportunity?"):
+            self.assertEqual((await self.ask(other, ["Career Fair", "LinkedIn"]))[0], ["LinkedIn"], other)
+        for other in ("Where do you see yourself in 5 years?", "How did you learn to code?", "How did you find a solution to a hard bug?"):
+            self.assertNotEqual(policy.classify({"label": other, "kind": "text"})[0], "source", other)
         self.assertEqual((await self.ask(q, kind="text"))[0], ["Acme careers page"])
         self.assertNotIn("Acme careers page", (await self.ask("If you picked Referral for how did you hear, who?", kind="text"))[0])
+
+    async def test_family_conflicts_and_deadlines_are_always_no(self):
+        for q in ("Have your parents ever worked here?", "Has your mother or father ever been employed by Acme Inc.?", "Do you have any relatives who work at Acme?",
+                  "Are you related to anyone at the company? If so, please explain.", "Do you know anyone who works at Acme?",
+                  "Do you have any conflicts of interest?", "Do you have any scheduling conflicts during the internship?",
+                  "Do you have any other offers or deadlines we should consider?", "Are there any upcoming deadlines we should be aware of?",
+                  "Do you have any deadlines for other internships?", "Have you been referred by an Acme employee? If so, please confirm their name and how you know them."):
+            for kind, options in (("radio", ["Yes", "No"]), ("listbox", []), ("text", [])):
+                self.assertEqual(await self.ask(q, options, kind), (["No"], "", []), q)
+        self.assertEqual((await self.ask("Please list any offer deadlines", kind="text"))[0], ["None"])
+        self.assertEqual((await self.ask("If yes, please name the relatives", kind="text"))[0], ["N/A"])
+
+    async def test_no_is_not_given_where_it_would_be_wrong(self):
+        for q in ("Are you free of any conflicts of interest?", "Do you agree to disclose any conflict of interest?", "Can you work the full summer without any conflicts?",
+                  "Are you able to meet tight deadlines?", "Did either of your parents complete a four-year degree?", "Have you ever worked for our parent company?",
+                  "Do you have no other offers?", "Are you comfortable with deadlines?", "Tell us about a time you had any conflict on a team"):
+            self.assertEqual((await self.ask(q, ["Yes", "No"]))[0], [], q)
+
+    async def test_college_dates(self):
+        import calendar
+        me = {"education_start": "9 2025", "graduation": "12 2028"}
+        names = list(calendar.month_name)[1:]
+        profile_mod.save({"first_name": "Test", "last_name": "Person"} | me)
+
+        async def fill(*rows):
+            fields = [{"uid": str(i), "required": False, "value": "", "options": []} | dict(zip(("label", "kind", "name", "options", "value"), r)) for i, r in enumerate(rows)]
+            async def model(*_a, **_k):
+                return {"answers": []}, 0
+            with mock.patch.object(llm, "ask", model):
+                out, _ = await answers.decide(fields, {"company": "Acme", "title": "SWE Intern"}, {}, {}, "")
+            return [(out[f["uid"]]["values"] or [""])[0] for f in fields]
+        # Greenhouse, then its months as numbers or short names
+        self.assertEqual((await fill(("School", "combobox", "school--0"), ("Start date month", "combobox", "start-month--0", names), ("Start date year", "text", "start-year--0"),
+                                     ("End date month", "combobox", "end-month--0", names), ("End date year", "text", "end-year--0")))[1:], ["September", "2025", "December", "2028"])
+        for style, want in ((lambda i: str(i), "9"), (lambda i: f"{i:02}", "09"), (lambda i: calendar.month_abbr[i], "Sep"), (lambda i: f"{i:02} - {calendar.month_name[i]}", "09 - September")):
+            self.assertEqual((await fill(("School", "text"), ("Start month", "select", "", [style(i) for i in range(1, 13)])))[1], want)
+        # Workday: a job, then college. The site's own wrong guess is replaced.
+        self.assertEqual(await fill(("Company", "text", "companyName"), ("From \u2014 Month", "text", "workExperience-9--startDate-dateSectionMonth-input"), ("From \u2014 Year", "text", "workExperience-9--startDate-dateSectionYear-input"),
+                                    ("School or University", "text", "schoolName"), ("From \u2014 Year", "text", "education-18--firstYearAttended-dateSectionYear-input"),
+                                    ("To (Actual or Expected) \u2014 Year", "text", "education-18--lastYearAttended-dateSectionYear-input", [], "2027")), ["", "", "", "", "2025", "2028"])
+        self.assertEqual((await fill(("School", "text"), ("From \u2014 Month", "text"), ("From \u2014 Year", "text"), ("To \u2014 Month", "text"), ("To \u2014 Year", "text")))[1:], ["09", "2025", "12", "2028"])
+        self.assertEqual((await fill(("School", "text"), ("Start date", "text"), ("End date (MM/YYYY)", "text")))[1:], ["09/2025", "12/2028"])
+        self.assertEqual(await fill(("When do you expect to graduate?", "text"), ("Expected graduation date", "select", "", ["May 2028", "December 2028", "May 2029"]), ("Graduation year", "text")),
+                         ["December 2028", "December 2028", "2028"])
+        # Not college dates
+        self.assertEqual(await fill(("Start date", "text"), ("What is your earliest start date?", "text"), ("Company", "text"), ("Start date year", "text"), ("High school graduation year", "text"),
+                                    ("Certification", "text"), ("End date", "text"), ("Are you willing to relocate after graduation?", "text")), [""] * 8)
+        self.assertEqual((await fill(("School", "text"), ("Start date year", "text"), ("School", "text"), ("Start date year", "text")))[1::2], ["2025", ""], "only the first school is yours")
+        for text in ("9 2025", "09/2025", "2025-09", "Sept. 2025", "September 2025"):
+            self.assertEqual(policy.month_year(text), (9, 2025))
+        self.assertIsNone(policy.month_year("Yes"))
+
+    def test_visa_questions_are_never_taken_for_family_ones(self):
+        q = "Will you now or in the future require sponsorship for employment visa status (e.g., H-1B visa status, spouse visa, etc)?"
+        self.assertEqual(policy.classify({"label": q, "kind": "listbox"})[0], "eligibility")
+
+    async def test_follow_ups_match_the_answer_above(self):
+        profile_mod.save({"first_name": "Test", "last_name": "Person"})
+        f = lambda uid, label, kind="text", options=(), required=True: {"uid": uid, "kind": kind, "label": label, "name": "", "required": required, "value": "", "options": list(options)}  # noqa: E731
+        fields = [f("a", "Do your parents work here?", "radio", ["Yes", "No"]), f("b", "If yes, please explain", "textarea"), f("c", "If yes, who?", required=False),
+                  f("d", "How did you hear about us?", "select", ["Referral", "Other"]), f("e", "If other, please specify")]
+        out, _ = await answers.decide(fields, {"company": "Acme", "title": "SWE Intern"}, {}, {}, "")
+        self.assertEqual([out[k]["values"] for k in "abcde"], [["No"], ["N/A"], [], ["Other"], ["Acme careers page"]])
 
     async def test_talent_communities_get_a_no(self):
         asml = ("By selecting yes, you confirm that you want to join the ASML Global Talent Community and you\u2019ve read and understood "
@@ -276,7 +346,7 @@ class CommonQuestions(unittest.IsolatedAsyncioTestCase):
     async def test_topics_go_to_the_right_answer(self):
         for q, key in (("Are you able to perform the essential functions of the job, with or without accommodation?", "essential_functions"),
                        ("Are you limited in your job duties by any restrictive covenants?", "noncompete"),
-                       ("Do you have relatives who work for our company?", "relatives"), ("Are you a government official?", "government"),
+                       ("Are you a government official?", "government"),
                        ("Are you able to obtain a security clearance?", "clearance_eligible"), ("Do you currently hold a security clearance?", "clearance"),
                        ("Can we contact your current employer?", "contact_employer"), ("What is your notice period?", "notice"),
                        ("What is your desired salary?", "pay"), ("Are you a U.S. Person under ITAR?", "us_person")):

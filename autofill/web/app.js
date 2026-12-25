@@ -397,7 +397,7 @@ async function drawProfile() {
   const WHY = {
     'Voluntary questions': 'Used only when a form asks. Write "Decline to answer" to always decline.',
     'Background': 'Asked on most Workday forms. Answer once and they\u2019re filled from then on.',
-    'Preferences': 'For "How did you hear about us?", it picks the company\u2019s careers page, or a job board if that isn\u2019t a choice.' };
+    'Preferences': 'For "How did you hear about us?", it picks the company\u2019s careers page, or else a job board, \u201cOther\u201d or LinkedIn. Never a referral, school, club or event.' };
   const left = g => p.fields.filter(f => f.group === g && !p.values[f.key]).length;
   const why = g => [WHY[g], left(g) && `${left(g)} blank, so ${left(g) === 1 ? 'that one is' : 'those are'} left for you on each form.`].filter(Boolean).join(' ');
   const file = h('input', { type: 'file', accept: '.pdf,.doc,.docx', hidden: true, onchange: attempt(async () => {

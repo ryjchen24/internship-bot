@@ -27,6 +27,7 @@ You get their details, resume, past answers, and a JSON list of form questions. 
 
 - basis "stated": the answer is directly in their details, resume or past answers.
 - basis "inferred": a plain consequence of those facts (for example, "Have you worked here before?" is No when the resume shows no such job).
+- Routine screening questions whose answer follows from their details or resume (worked here before, of legal age, enrolled, able to commute, relocate or work full time) are "inferred", not "unknown".
 - basis "unknown": anything else. Return an empty values list. A blank is fine, a wrong answer on a job application is not, so never guess.
 - When a question has options, values must copy the option text exactly. Give one value unless type is "checkboxes" or multi is true. If options_incomplete is true and theirs isn't listed, give the plain full name instead.
 - For type "date" use YYYY-MM-DD. For search boxes without options (school, location), give the plain full name to search for.
@@ -118,16 +119,29 @@ async def decide(fields: list[dict], job: dict, memory: dict, saved: dict, page_
     out, to_map, to_draft = {}, [], []
     # Seen on an earlier pass, so what's in the form now may be your own choice.
     handled = {f["uid"] for f in job.get("fields") or []}
+    last = None  # the question just above
+    part, schools = "", 0
 
     for f in fields:
         uid, (cat, key) = f["uid"], policy.classify(f)
         f["category"] = cat
+        above, last = last, f
+        above_answer = (out.get(above["uid"]) or result())["values"][:1] if above else []
         if uid in saved:
             out[uid] = result(saved[uid], "you")
             continue
-        if cat == "resume":
-            path = profile_mod.resume_path()
-            out[uid] = result([str(path)], "profile") if path else result(note="Upload a resume in Profile")
+        part = policy.form_part(f["label"], part)
+        schools += bool(re.match(r"(name of )?(school|college|university)\b", f["label"], re.I)) and f["kind"] != "file"
+        asks = policy.college_date(f, part) if cat in ("general", "standard") and schools < 2 else None  # a second school isn't this one
+        when = policy.month_year(p[asks[0]]) if asks else None
+        if when and not (f.get("value") and uid in handled) and not _remembered(f, memory):
+            date = policy.write_date(f, when, asks[1])
+            if date:
+                f["category"] = "college_date"
+                out[uid] = result([date], "profile")
+                continue
+        if cat == "resume":  # the engine attaches it, once; never from here
+            out[uid] = result([f["value"]], "prefilled") if f.get("value") else result(note="Attach your resume here yourself")
             continue
         if cat == "file":
             out[uid] = result(note="Attach this yourself")
@@ -163,6 +177,16 @@ async def decide(fields: list[dict], job: dict, memory: dict, saved: dict, page_
             if picks:
                 out[uid] = result(picks, "remembered")
                 continue
+        typed = f["kind"] in ("text", "textarea")
+        if typed and cat != "personal" and policy.FOLLOW_UP.search(f["label"]) and above_answer and re.match(r"no\b", above_answer[0], re.I):
+            out[uid] = result(["N/A"], "profile") if f["required"] else result(note="Only applies if the answer above is yes")
+            continue
+        if typed and cat != "personal" and policy.SOURCE_MORE.search(f["label"]) and (
+                above and above["category"] == "source" or re.search(r"\bhear|\bheard|\bsource\b", f["label"], re.I)):
+            other = not above_answer or bool(re.match(r"other\b", above_answer[0], re.I))
+            out[uid] = result([f"{job['company']} careers page" if other else above_answer[0]], "profile") if other or f["required"] else result(
+                note="Only applies if you pick Other")
+            continue
         if cat == "opt_in":
             unclear = key and f["required"] and p[key]
             out[uid] = result(note=f"Couldn't tell which choice means {p[key]}, so answer this yourself" if unclear else "Optional sign-up, left off")
@@ -181,24 +205,33 @@ async def decide(fields: list[dict], job: dict, memory: dict, saved: dict, page_
                 to_map.append(f)
         elif cat == "source":
             own = not p["heard_from"] or policy.OWN_SITE.search(p["heard_from"])
-            hit = policy.pick_source(f.get("options") or [], job["company"]) if own else None
+            f["company"] = job["company"]  # the filler needs it if the choices only show up later
+            options = f.get("options") or []
+            hit = (None if own else policy.match_option(p["heard_from"], options)) or policy.pick_source(options, job["company"])
             if hit:
                 out[uid] = result([hit], "profile")
-            elif own and f["kind"] in ("text", "textarea"):
-                out[uid] = result([f"{job['company']} careers page"], "profile")
-            elif own and f["kind"] == "combobox" and not f.get("options"):
-                out[uid] = result(["Career"], "profile")  # a search box
+            elif typed:
+                out[uid] = result([f"{job['company']} careers page" if own else p["heard_from"]], "profile")
+            elif not options and f["kind"] in ("combobox", "listbox"):  # a search box, or one that opens slowly
+                out[uid] = result(["Career" if own else p["heard_from"]], "profile")
             else:
-                to_map.append(f)
+                out[uid] = result(note="Every choice names a person, school or event, so pick one yourself")
         elif cat == "personal":
             if not key or not (p.get(key) or key == "us_person" and p["citizenship"]):
                 out[uid] = result(note="Only you can answer this. " + (
                     f"Set \u201c{profile_mod.LABELS[key]}\u201d in Profile" if key else "Tick Remember") + " and it's filled next time")
                 continue
-            plain = re.match(r"(have|has|were|are|do) you\b[^.?!]*", f["label"], re.I)
-            no = policy.match_option("No", f.get("options") or [])
-            if key == "criminal" and p[key] == "No" and no and plain and not re.search(r"\b(not|never|no|free|without|than)\b", plain.group(), re.I):
-                out[uid] = result([no], "profile")
+            answer = ""
+            if key in policy.NO_KEYS and p[key] == "No":
+                if policy.says_no(key, f["label"]):
+                    unread = not f.get("options") and f["kind"] in ("listbox", "combobox")
+                    answer = "No" if typed or unread else policy.match_option("No", f.get("options") or [])
+                elif typed:
+                    answer = policy.none_to_list(key, f["label"])
+            if answer == "N/A" and not f["required"]:
+                out[uid] = result(note="Doesn't apply to you, so left blank")
+            elif answer:
+                out[uid] = result([answer], "profile")
             else:
                 f["profile_answer"] = f"{profile_mod.LABELS[key]}: {p[key]}" if p.get(key) else f"Citizenship: {p['citizenship']}"
                 to_map.append(f)
@@ -231,7 +264,8 @@ async def decide(fields: list[dict], job: dict, memory: dict, saved: dict, page_
                 to_map.append(f)
         elif cat == "standard":
             value = _standard(f, key, p)
-            if key == "location" and 0 < len(f.get("options") or []) < LONG_LIST:
+            few = 0 < len(f.get("options") or []) < LONG_LIST
+            if few and (key == "location" or key == "major" and not policy.match_option(value, f["options"])):
                 to_map.append(f)  # a fixed list of places, not "where are you"
                 continue
             out[uid] = result([value], "profile") if value else result(note="Not in your profile")

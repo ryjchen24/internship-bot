@@ -84,14 +84,14 @@ function go(){ if(step===2&&!document.getElementById('fn').value){app.insertAdja
 
 # Workday's resume steps: hidden file box, slow upload, Next refused until it's done.
 WD_RESUME = """<!doctype html><title>Workday</title><body><div id=app></div><script>
-const app=document.getElementById('app'); let step=0, up=false;
+const app=document.getElementById('app'); let step=0, up=false, kept=''; window.uploads=[];
 const bar=(n,t)=>`<div data-automation-id=progressBarActiveStep><span>current step ${n} of 3</span><span>${t}</span></div>`;
 const next=t=>`<button type=button data-automation-id=pageFooterNextButton onclick=go()>${t}</button>`;
 const drop=l=>`<div data-automation-id=attachments-FileUpload><div data-automation-id=formField-att><label data-automation-id=formLabel>${l}</label>
   <div id=files></div><div>Drop file here <button type=button data-automation-id=select-files>Select files</button></div>
   <div style="display:none"><input type=file data-automation-id=file-upload-input-ref multiple onchange=took(this)></div></div></div>`;
-function took(i){const n=i.files[0].name,size=i.files[0].size;i.value='';files.innerHTML='<div role=progressbar>Uploading '+n+'</div>';
-  setTimeout(()=>{up=true;window.size=size;files.innerHTML=n+'<div data-automation-id=file-upload-successful>Successfully Uploaded!</div>'},1200)}
+function took(i){const n=i.files[0].name,size=i.files[0].size;uploads.push(step);i.value='';files.innerHTML='<div role=progressbar>Uploading '+n+'</div>';
+  setTimeout(()=>{up=true;kept=n;window.size=size;files.innerHTML=n+'<div data-automation-id=file-upload-successful>Successfully Uploaded!</div>'},1200)}
 // Workday's "How Did You Hear": folders that open into more choices.
 const SRC=`<div data-automation-id=formField-source><label data-automation-id=formLabel for=src>How Did You Hear About Us?<abbr title=required>*</abbr></label>
   <div data-automation-id=multiSelectContainer><span id=pick></span><input id=src onclick="menu(0)" onkeydown="if(event.key==='Escape')shut()"></div></div>`;
@@ -105,8 +105,20 @@ const S=[()=>`<a data-automation-id=autofillWithResume role=button onclick=go() 
 ()=>bar(2,'My Experience')+drop('Upload a file (5MB max)<abbr title=required>*</abbr>')+SRC+next('Save and Continue'),
 ()=>bar(3,'Review')+`<button type=button data-automation-id=pageFooterNextButton onclick="fetch('/submit',{method:'POST'})">Submit</button>`];
 function go(){ if(step&&!up){app.insertAdjacentHTML('beforeend','<div data-automation-id=errorBanner>Upload a file is required</div>');return}
-  if(step===1){up=false} step++; const s=step; app.innerHTML=bar(step,['','Autofill with Resume','My Experience','Review'][step]);
+  if(step===1){up=false} step++;
+  // The real one attaches the resume it read at the start, a little after the page shows.
+  if(step===2&&!location.search.includes('nocarry')) setTimeout(()=>{up=true;files.innerHTML='<div data-automation-id=file-upload-item>'+kept+'<button type=button data-automation-id=delete-file>x</button></div>'},3500); const s=step; app.innerHTML=bar(step,['','Autofill with Resume','My Experience','Review'][step]);
   setTimeout(()=>{app.innerHTML=S[s]()},step>1?900:0);} app.innerHTML=S[0]();</script>"""
+
+
+# Workable renames its box once it has a file, and empties the input.
+REPLACE = """<!doctype html><title>Apply</title><label for=a>First Name*</label><input id=a required><label for=b>Last Name*</label><input id=b required>
+<div class=field-wrapper><label for=r>Resume <span id=cap>Choose file</span></label><input type=file id=r name=cv required><span id=has></span></div>
+<fieldset><legend>From</legend><div role=group aria-label="current value is MM/YYYY"><input id=m aria-label=Month role=spinbutton><input id=y aria-label=Year role=spinbutton></div></fieldset>
+<label for=sc>School</label><input id=sc>
+<label for=sm>Start month</label><select id=sm><option value="">Select</option>""" + "".join(f"<option>{i:02}</option>" for i in range(1, 13)) + """</select>
+<fieldset><legend>To (Actual or Expected)</legend><div role=group aria-label="current value is MM/YYYY"><input id=em aria-label=Month role=spinbutton><input id=ey aria-label=Year role=spinbutton></div></fieldset>
+<button type=submit>Submit</button><script>window.uploads=[];r.onchange=()=>{uploads.push(r.files[0].name);has.textContent=r.files[0].name;cap.textContent='Replace file';r.value=''}</script>"""
 
 
 def paged(n):
@@ -144,6 +156,7 @@ def make_app():
     app.router.add_get("/closed", html("<title>Job</title><p>This position has been filled.</p>"))
     app.router.add_get("/wd", html(WORKDAY))
     app.router.add_get("/wdresume", html(WD_RESUME))
+    app.router.add_get("/replace", html(REPLACE))
     for n in (1, 2, 3):
         app.router.add_get(f"/paged{n}", html(paged(n)))
     app.router.add_post("/submit", submit)

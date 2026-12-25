@@ -29,6 +29,7 @@ class Settings(unittest.TestCase):
         own_chrome.save("abc-DEF_123", "Profile 8")
         self.assertEqual(config.OWN_CHROME_FILE.stat().st_mode & 0o777, 0o600)
         self.assertEqual(own_chrome.connection(own_chrome.load())["endpoint_url"], "extension://chrome/Profile%208")
+        self.assertEqual(own_chrome.connection(own_chrome.load())["headers"]["x-playwright-extension-tab-group"], "false")
         own_chrome.clear()
         self.assertIsNone(own_chrome.load())
 
@@ -93,6 +94,7 @@ class OwnChromeTests(test_engine.EngineTests):
         try:
             if not self.engine.browser:
                 self.engine.browser = mock.AsyncMock()
+            self.engine.pw = self.engine.pw or mock.AsyncMock()
             await super().asyncTearDown()
         finally:
             self.opener.cancel()
@@ -118,17 +120,31 @@ class OwnChromeTests(test_engine.EngineTests):
         self.assertEqual(len(self.urls()), 2)
         self.assertEqual([p.url for p in self.engine.browser.contexts[0].pages], [self.urls()[1]], "your own tabs stay out of reach")
 
-    async def test_finds_tabs_after_restart_and_refill_replaces_them(self):
-        one, two = await self.run_job("/form"), await self.run_job("/form2")
+    async def test_tabs_are_not_grouped(self):
+        await self.run_job("/form")
+        await self.run_job("/form2")
+        page = await self.window.new_page()
+        await page.goto(f"chrome-extension://{own_chrome.EXTENSION}/manage.html")
+        groups = await page.evaluate("chrome.tabs.query({}).then(t => t.map(x => x.groupId))")
+        self.assertEqual(await page.evaluate("chrome.tabGroups.query({}).then(g => g.length)"), 0)
+        self.assertEqual(set(groups), {-1})
+        self.assertGreaterEqual(len(groups), 4)
+        await page.close()
+
+    async def test_restart_leaves_the_form_open_and_says_so(self):
+        jid = (await self.run_job("/form"))["id"]
         await self.restart()
-        self.assertTrue(self.engine.tab_open(one["id"]))
+        self.assertFalse(self.engine.tab_open(jid))
+        self.assertIn("still open in Chrome", self.store.get(jid)["message"])
+        self.assertFalse(await self.engine.show(jid))
         self.assertIsNone(self.engine.browser, "looking must not touch Chrome")
-        self.assertTrue(await self.engine.show(two["id"]))
-        self.assertEqual(await self.engine.pages[one["id"]].locator("#first_name").input_value(), "Test")
-        await self.restart()
-        self.engine.start(one["id"])
-        await self.engine.tasks[one["id"]]
-        self.assertEqual(len(self.urls()), 3, "the old copy of the form was replaced")
+        self.assertEqual(len(self.urls()), 2, "the form is still there for you")
+
+    async def test_refill_replaces_the_tab(self):
+        jid = (await self.run_job("/form"))["id"]
+        self.engine.start(jid)
+        await self.engine.tasks[jid]
+        self.assertEqual(len(self.urls()), 2)
 
     async def test_closed_tab_is_noticed(self):
         jid = (await self.run_job("/form"))["id"]

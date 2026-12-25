@@ -9,7 +9,7 @@ from pathlib import Path
 
 from playwright.async_api import Error as PWError, Frame, Locator, Page
 
-from .policy import match_option, pick_degree, pick_refusal, pick_source
+from .policy import MONTHS, match_option, pick_degree, pick_month, pick_refusal, pick_source
 
 FORMS_JS = (Path(__file__).parent / "forms.js").read_text("utf-8")
 SKIP_FRAMES = re.compile(r"captcha|google\.com|gstatic|doubleclick|facebook|intercom|stripe\.com|hotjar", re.I)
@@ -126,6 +126,19 @@ async def read_options(page: Page, field: dict) -> list[str]:
         return []
 
 
+async def holds(page: Page, uid: str, name: str) -> bool:
+    """Is a file called `name` already shown in this upload box? Sites empty
+    the box itself once they've taken a file."""
+    loc = await find(page, uid)
+    return bool(loc) and await loc.evaluate("""(e, name) => {
+        if ([...(e.files || [])].length) return true;
+        for (let n = e.parentElement, d = 0; n && d < 6 && n !== document.body; n = n.parentElement, d++) {
+          if ([...n.querySelectorAll('input[type=file]')].some(x => x !== e)) return false;
+          if (n.textContent.includes(name)) return true;
+        }
+        return false; }""", name)
+
+
 async def fill(page: Page, field: dict, values: list[str]) -> tuple[bool, str]:
     """Put `values` into one control. Returns (worked, note)."""
     values = [v for v in values if v]
@@ -154,7 +167,8 @@ async def _fill(page: Page, loc: Locator, field: dict, values: list[str]) -> tup
         await loc.evaluate("e => e.dispatchEvent(new Event('blur', {bubbles: true}))")
         got = await loc.input_value()
         # Phone widgets reformat; compare what matters.
-        same = got.strip() == value.strip() or (re.sub(r"\D", "", got) == re.sub(r"\D", "", value) != "")
+        same = got.strip() == value.strip() or (re.sub(r"\D", "", got) == re.sub(r"\D", "", value) != "") or (
+            got.isdigit() and value.isdigit() and int(got) == int(value))  # a date box may drop the 0 in 04
         return (True, "") if same else (False, f"The site changed this to {got[:60]!r}")
 
     if kind == "file":
@@ -208,6 +222,9 @@ async def _pick(page: Page, loc: Locator, field: dict, values: list[str]) -> tup
     for value in values if field.get("multi") else values[:1]:
         # Fixed list: open and choose. Search box: type, wait, choose.
         attempts = [None] if kind_is_list(field) else [value, value.split(",")[0]]
+        any_source = field.get("category") == "source" and field.get("basis") == "profile"
+        if any_source and not kind_is_list(field):
+            attempts = [value, "Website", "LinkedIn", "Other"]
         chosen = None
         for query in attempts:
             await click(loc)
@@ -221,7 +238,8 @@ async def _pick(page: Page, loc: Locator, field: dict, values: list[str]) -> tup
                 await page.wait_for_timeout(200)
                 opts = await _visible_options(loc)
                 texts = await _texts(opts)
-                chosen = value if value in texts else _special(field, value, texts) or match_option(value, texts, strict=query is None)
+                chosen = value if value in texts else _special(field, value, texts) or (
+                    None if any_source else match_option(value, texts, strict=query is None))  # "Career" isn't "Career Fair"
                 if chosen:
                     break
                 if query is None and opts:
@@ -245,7 +263,9 @@ def _special(field: dict, value: str, texts: list[str]) -> str | None:
     """Choices picked by meaning, for lists that couldn't be read beforehand."""
     category = field.get("category")
     if category == "source":
-        return pick_source(texts)
+        return pick_source(texts, field.get("company", "")) if field.get("basis") == "profile" else None
+    if category == "college_date" and value.lower() in MONTHS:
+        return pick_month(MONTHS.index(value.lower()) + 1, texts)
     if category == "education":
         return pick_degree(value, texts, field.get("now", ""))
     return pick_refusal(texts) if category == "opt_in" and value == "No" else None
@@ -268,7 +288,9 @@ async def _drill_down(page: Page, loc: Locator, field: dict, value: str, before:
             await page.wait_for_timeout(200)
         if not texts or texts == before:
             return not opts  # the list closed, so the pick was taken
-        chosen = pick_source(texts) if field.get("category") == "source" else match_option(value, texts)
+        chosen = _special(field, value, texts) or (None if field.get("category") == "source" and field.get("basis") == "profile" else match_option(value, texts))
+        if not chosen and field.get("category") == "source":
+            chosen = pick_source(texts, field.get("company", ""))
         chosen = chosen or (texts[0] if len(texts) == 1 else None)
         if not chosen:
             return False

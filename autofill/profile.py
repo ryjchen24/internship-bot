@@ -2,7 +2,7 @@
 
 import json
 
-from . import config
+from . import config, policy
 
 # (key, label, group, choices). Blank means "leave that question for me".
 YES_NO = ["", "Yes", "No"]
@@ -50,9 +50,10 @@ FIELDS = [
     ("background_check", "OK with background and reference checks?", "Background", YES_NO),
     ("drug_test", "OK with a drug test?", "Background", YES_NO),
     ("noncompete", "Under a non-compete or other contract that limits your work?", "Background", YES_NO),
-    ("relatives", "Relatives or close friends at companies you apply to?", "Background", YES_NO),
+    ("relatives", "Parents, relatives or close friends at companies you apply to?", "Background", YES_NO),
+    ("referred", "Referred by someone at the company?", "Background", YES_NO),
     ("government", "You or close family a government official?", "Background", YES_NO),
-    ("conflict", "Any conflict of interest, such as an outside business?", "Background", YES_NO),
+    ("conflict", "Any conflict of interest, or a scheduling conflict?", "Background", YES_NO),
     ("terminated", "Ever fired or asked to resign?", "Background", YES_NO),
     ("essential_functions", "Able to do the job's essential duties, with or without accommodation?", "Background", YES_NO),
     ("contact_employer", "May they contact your current employer?", "Background", YES_NO),
@@ -89,6 +90,10 @@ DEFAULTS = {
     "heard_from": "Company careers page",  # else their job board
     "education_level": "Bachelor's degree",
     "talent_community": "No",
+    "relatives": "No",
+    "referred": "No",
+    "conflict": "No",
+    "offers": "No",
     "about": "",             # free text the drafts can draw on
     "cover_letter": "when_offered",  # when_offered | when_required | never
     "accept_terms": False,   # tick privacy/terms/certify boxes for me
@@ -159,4 +164,8 @@ def missing_basics(p: dict) -> list[str]:
 def facts(p: dict) -> dict:
     """Non-empty profile values under readable names, for the model."""
     labels = {k: label for k, label, _, _ in FIELDS}
+    p = dict(p)
+    for k in ("education_start", "graduation"):  # "9 2025" is easy to misread
+        if when := policy.month_year(p.get(k) or ""):
+            p[k] = f"{policy.MONTHS[when[0] - 1].title()} {when[1]}"
     return {labels[k]: p[k] for k in KEYS if p.get(k)}

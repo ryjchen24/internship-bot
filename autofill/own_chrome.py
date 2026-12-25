@@ -12,7 +12,7 @@ from urllib.parse import quote
 from . import config
 
 EXTENSION = "mmlmfjhmonkocbjadbfplnigmagldckm"
-GROUP = "Internship autofill"
+CLIENT = "Internship autofill"
 
 
 def load() -> dict | None:
@@ -69,8 +69,8 @@ def connection(settings: dict) -> dict:
         "timeout": 20000,
         "headers": {
             "x-playwright-extension-token": settings["token"],
-            "x-playwright-extension-client-name": GROUP,
-            "x-playwright-extension-tab-group-title": GROUP,
-            "x-playwright-extension-tab-group-color": "blue",
-            "x-playwright-extension-resume-session": "true",  # get our tabs back after a restart
+            "x-playwright-extension-client-name": CLIENT,
+            # Plain tabs. The extension can only find old tabs again by their
+            # group, so a form left open can't be picked up after a restart.
+            "x-playwright-extension-tab-group": "false",
         }}

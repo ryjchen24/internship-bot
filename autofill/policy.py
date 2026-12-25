@@ -23,20 +23,22 @@ TALENT = _rx(r"\b(join|joining|sign(ed)? up|subscribe|become|enrol\w*|opt(ing)? 
 REVERSED = _rx(r"\b(like|want|wish|prefer|choose|request|elect) (to )?(opt.?out|not|unsubscribe|be removed)|^\W*(opt.?out|do not|don.?t|unsubscribe)|\b(not|never) (want|wish|like) to")
 REFUSE = _rx(r"^\W*(no\b|not (interested|now|at this time)|i (do not|don.?t|decline|would not|am not)|do not|don.?t|decline|opt.?out)")
 # Legal statements made in your name.
-ATTEST = _rx(r"\bi (hereby )?(certify|attest|acknowledge|agree|consent|confirm|declare|understand|have read)|"
+ATTEST = _rx(r"\bapplication consent\b|\bi (hereby )?(certify|attest|acknowledge|agree|consent|confirm|declare|understand|have read)|"
              r"do you (agree|consent|acknowledge)|privacy (policy|notice|statement)|terms (of|and)|"
              r"\bsignature\b|arbitration|attestation|by (checking|selecting|clicking|submitting)|personal data|"
              r"true (and|,) (correct|complete|accurate)|data (processing|protection|retention)|\bgdpr\b|candidate notice")
-# Facts only you know, with consequences if wrong. Answered only from memory.
-PERSONAL = _rx(r"criminal|convict|felony|misdemeanor|non-?compete|restrictive covenant|contractual restriction|"
-               r"clearance|export control|\bitar\b|\bear99?\b|u\.?s\.? person|related to (any|an|a)\b|relative|family member|"
-               r"conflict of interest|government (official|employee)|debarred|"
-               r"salary|compensation (expect|require)|desired (pay|compensation)|pay (rate|expectation|range)|hourly rate|rate of pay|"
-               r"terminated|dismissed|disciplinary|other offers?|competing offer|offer deadline|outstanding offers?|"
-               r"public official|politically exposed|background (check|screen|investigation)|drug (test|screen)|"
-               r"pleaded|been arrested|contractual (obligation|agreement)|non-?solicit|fired from|asked to resign|"
-               r"cuba\b.*iran|contact (your|any) (current|present|previous) employer|notice period")
-# Which profile answer settles each of those. First match wins.
+# Family at the company. "Did your parents finish college?" is not this.
+_KIN = r"\b(parents?(?! (compan|organi[sz]|corp|entit|firm))|mother|father|mom|dad|siblings?|brothers?|sisters?|spouse|domestic partner|immediate family)\b"
+RELATIVES = _rx(rf"\brelated to (any|an|a|some)|\brelatives?\b|family members?|{_KIN}.{{0,120}}\b(work|employ)|\b(work|employ)\w*\b.{{0,60}}{_KIN}|"
+                r"\bknow any(one|body)?\b.{0,60}\b(work|employ)")
+# Stories and skills, not a fact about you: "Describe a conflict you resolved", "Can you meet tight deadlines?"
+_STORY = r"^(?!.*\b(tell (us|me) about|describe (a|an|how)|how (do|did|would) you|a time|example|resolv\w+|handl\w+|meet(ing)?|tight|manag\w+|prioriti\w+)\b)"
+CONFLICT = _rx(r"conflicts? of interest|" + _STORY + r".*(\b(any|potential|possible|perceived|schedul\w*|time|known|other) conflicts?\b|"
+               r"\b(any|other|prior|existing|schedul\w*) commitments?\b)")
+OFFERS = _rx(r"offer deadline|" + _STORY + r".*(\b(any|other|competing|outstanding|pending|existing|active|additional) ((job|internship|employment|full.?time) )?offers?\b|"
+             r"\b(any|other|upcoming|pending|competing|decision|existing|outstanding)\b.{0,50}\bdeadlines?\b|\bdeadlines?\b.{0,40}\b(we should|to consider|aware of))")
+REFERRED = _rx(r"\breferred (to|by)\b|\byou\b.{0,20}\breferred\b|\breferred you\b|\bemployee referral|\breferr(er|al)\W?s? (name|e-?mail)|name of .{0,40}\breferr")
+# Which profile answer settles each fact only you know. First match wins.
 PERSONAL_KEYS = [
     ("criminal", _rx(r"convict|felony|misdemeanor|pleaded|been arrested|criminal (history|record|offen|charge)")),
     ("background_check", _rx(r"background (check|screen|investigation)")),
@@ -47,14 +49,42 @@ PERSONAL_KEYS = [
     ("clearance", _rx(r"clearance")),
     ("noncompete", _rx(r"non-?compete|non-?solicit|restrictive covenant|contractual (restriction|obligation|agreement)")),
     ("government", _rx(r"government (official|employee)|public official|politically exposed")),
-    ("relatives", _rx(r"related to (any|an|a)\b|relative|family member")),
-    ("conflict", _rx(r"conflict of interest")),
+    ("relatives", RELATIVES),
+    ("conflict", CONFLICT),
     ("contact_employer", _rx(r"contact (your|any) (current|present|previous) employer")),
     ("notice", _rx(r"notice period")),
-    ("offers", _rx(r"other offers?|competing offer|offer deadline|outstanding offers?")),
-    ("pay", _rx(r"salary|compensation|\bpay\b|hourly rate|rate of pay")),
+    ("offers", OFFERS),
+    ("pay", _rx(r"salary|compensation (expect|require)|desired (pay|compensation)|pay (rate|expectation|range)|hourly rate|rate of pay")),
     ("terminated", _rx(r"terminated|dismissed|disciplinary|fired from|asked to resign")),
+    ("referred", REFERRED),
+    (None, _rx(r"criminal|debarred")),  # no profile answer covers these
 ]
+# When you've said No to one of these, a plain question about it gets No without asking the model.
+NO_KEYS = {"criminal", "noncompete", "government", "relatives", "conflict", "offers", "terminated", "referred"}
+_ASKS = _rx(r"^\W*(have|has|had|are|is|was|were|do|does|did|will|would|any)\b")
+# Wording where No could mean the opposite, or refuse something.
+_TWIST = _rx(r"\b(not|never|no|none|free|clear|without|than|unless|except|able|willing|agree|understand|consent|confirm|acknowledge|comply|certify|disclose|authori[sz]e)\b|n[\u2019']t\b")
+_LISTS = _rx(r"^\W*(please )?(list|share|describe|provide|name|specify|indicate|tell us|let us know|what|which|who|any)\b")
+FOLLOW_UP = _rx(r"^\W*if (yes|so|you (answered|selected|responded|chose|said) [\"\u201c']?yes)\b")
+
+
+def says_no(key: str, label: str) -> bool:
+    """Is this one plain question that "No" answers truthfully, given that the
+    profile says No on this topic?"""
+    text = re.sub(r"\b(inc|corp|ltd|co|llc)\.", r"\1", re.sub(r"\bu\.s\.?", "US", label, flags=re.I), flags=re.I)
+    asked = [q for q in re.findall(r"[^.?!:;]+\?", text) if not re.match(r"\W*if\b", q, re.I)] if "?" in text else re.split(r"[.!;]", text)[:1]
+    topic = dict(PERSONAL_KEYS)[key]
+    return len(asked) == 1 and bool(_ASKS.search(asked[0]) and topic.search(asked[0])) and not _TWIST.search(asked[0]) and (
+        key != "relatives" or bool(re.search(r"\b(work|employ|relat|affiliat)", asked[0], re.I)))
+
+
+def none_to_list(key: str, label: str) -> str:
+    """What to write where a form wants details of something you don't have."""
+    if FOLLOW_UP.search(label) or re.match(r"\W*if\b", label, re.I) or key == "referred":
+        return "N/A"
+    return "None" if key in ("relatives", "conflict", "offers") and _LISTS.search(label) else ""
+
+
 EDUCATION = _rx(r"highest\b.{0,40}\b(education|degree|qualification)|\b(level|degree) of education|\beducation(al)? (level|attainment)")
 # About that degree, not its level: "What was the major of your highest degree?"
 NOT_LEVEL = _rx(r"^\W*if\b|\b(major|field|institution|university|gpa|grade|date|year|when|where|discipline|subject|name)\b|(?<!high )\bschool\b")
@@ -62,14 +92,21 @@ NOT_LEVEL = _rx(r"^\W*if\b|\b(major|field|institution|university|gpa|grade|date|
 FINISHED = _rx(r"complet|attained|earned|obtained|achieved|received|finished|conferred|awarded|\bhold\b")
 UNDERWAY = _rx(r"pursuing|in progress|working (on|toward)|enrolled|current(ly)? (stud|attend)|expect")
 ESSENTIAL = _rx(r"\bable to perform\b.{0,60}\b(functions?|duties|job)\b|perform the essential (functions|duties)")
-SOURCE = _rx(r"^(?!if\b).*how (did|have) you (first |originally |initially )?(hear|learn|find|discover|come across|become aware)|"
-             r"^(?!if\b).*where did you (first )?(hear|learn|find|see)|^hear about (us|this)|^((application|recruiting|recruitment|referral|candidate) )?source$")
-# The company's own site first, then a job board. Never a school, event or person.
+SOURCE = _rx(r"^(?!if\b).*\b((how|where) (did|have) you (\w+ )?(hear|heard)\b|"
+             r"(how|where) (did|have|were) you (\w+ )?(learn|learned|find out|found out|become aware|made aware|come across|discover|discovered)\b(?! (to|how)\b)|"
+             r"(how|where) (did|have) you (\w+ )?(find|found|see|seen)\b.{0,60}\b(us|job|role|position|opportunit\w*|posting|opening|vacancy|internship|program|listing|ad)\b)|"
+             r"^hear about (us|this)|^((application|recruiting|recruitment|referral|candidate|job) )?source$")
+# "If other, please specify", right after that question or naming it.
+SOURCE_MORE = _rx(r"^\W*(if\b.{0,40}\bother\b|please (specify|elaborate)|other\b.{0,20}\bspecify)")
+# The company's own site first, then a job board, "Other", LinkedIn, or any neutral choice.
 OWN_SITE = _rx(r"career'?s? ?-?(web)?(site|page|portal)|career'?s? (web ?site|web ?page)|careers$|(company|corporate|employer|our|official)\b.{0,25}(web ?site|web ?page|site|page|careers?)|"
                r"jobs? (page|web ?site)|^(the )?(web ?site|careers?)$|\.com$|\bweb ?site$")
 JOB_BOARD = _rx(r"job ?-?(board|site|posting|search)|online (posting|ad)|^(internet|online)( search)?$")
-NOT_SOURCE = _rx(r"universit|college|campus|school|fair|event|referr|friend|family|agency|internal|employee|current|social|"
-                 r"linkedin|indeed|glassdoor|handshake|built ?in|monster|ziprecruiter|dice|google|facebook|instagram|twitter")
+# Never picked: these name a person, school, club or event that could be checked.
+NOT_SOURCE = _rx(r"universit|college|campus|school|professor|faculty|\bfairs?\b|event|conference|hackathon|meet-?up|info(rmation)? session|webinar|referr|friend|family|"
+                 r"agency|recruiter|internal|employee|current|former|alum|\bclubs?\b|societ|associat|organi[sz]ation|student|network|communit|fellow|scholar|"
+                 r"ambassador|partner|diversity|women|\b(ghc|nsbe|shpe|swe|acm|ieee|wics|afrotech)\b|grace hopper|word of mouth|contacted")
+NAMED_SITE = _rx(r"social|linkedin|indeed|glassdoor|handshake|built ?in|monster|ziprecruiter|dice|google|facebook|instagram|twitter|youtube|tiktok|github|reddit")
 # "I certify..." in a form's own words, whatever topics it goes on to mention.
 STATEMENT = _rx(r"^\W*(acknowledge?ment|agreement|certification|attestation)\b|^\W*(i (hereby |also |have )?(certify|attest|acknowledge|agree|consent|confirm|declare|understand|read)|"
                 r"by (checking|selecting|clicking|submitting|signing|typing))")
@@ -112,6 +149,7 @@ STANDARD = [
     ("phone", _rx(r"^(your |mobile |cell |primary )?(phone|mobile|telephone)( number)?$")),
     ("linkedin", _rx(r"linked ?in")),
     ("github", _rx(r"git ?hub")),
+    ("major", _rx(r"^(field|area|course) of study$|^major$|^discipline$")),
     ("website", _rx(r"^(personal |other )?(website|portfolio)( url| link)?$|portfolio (url|link|website)|personal (site|website)")),
 ]
 
@@ -146,8 +184,10 @@ def classify(field: dict) -> tuple[str, str | None]:
         # A long consent paragraph that mentions "race" is still a consent.
         if rx.search(label) and not (len(label) > 160 and ATTEST.search(label)):
             return "demographic", key
-    if PERSONAL.search(label):
-        return "personal", next((key for key, rx in PERSONAL_KEYS if rx.search(label)), None)
+    for key, rx in PERSONAL_KEYS:
+        # "...sponsorship (H-1B, spouse visa)?" is about your visa, not your family.
+        if rx.search(label) and not (key in ("relatives", "conflict", "offers", "referred") and ELIGIBILITY.search(label)):
+            return "personal", key
     if ELIGIBILITY.search(label):
         return "eligibility", None
     if OPT_IN.search(label):  # before ATTEST: "I agree to receive text messages"
@@ -174,12 +214,15 @@ AGREE = _rx(r"^(yes|i (hereby )?(agree|accept|acknowledge|certify|consent|confir
 
 
 def pick_source(options: list[str], company: str = "") -> str | None:
-    """The choice that says you found the job on the company's own site, or
-    failing that a job board, or else "Other"."""
-    named = re.compile(rf"^{re.escape(company)}\b.*(site|page|careers?|jobs)", re.I) if company else None
-    fair = [o for o in options if not NOT_SOURCE.search(o)]
-    for test in ((lambda o: named and named.search(o)), OWN_SITE.search, JOB_BOARD.search, re.compile("^other\\b", re.I).search):
-        for o in fair:
+    """The company's own site, or else a job board, "Other", LinkedIn, or any
+    choice that doesn't name a person, school, club or event."""
+    named = re.compile(rf"^{re.escape(company)}\b.*(site|page|careers?|jobs|\.com)", re.I) if company else None
+    fair = [o for o in options if o.strip() and not NOT_SOURCE.search(o) and not re.match(r"\W*(select|choose|please|no items|none|n/?a\b)", o, re.I)]
+    plain = [o for o in fair if not NAMED_SITE.search(o)]
+    for test, among in ((lambda o: named and named.search(o), fair), (OWN_SITE.search, plain), (JOB_BOARD.search, plain),
+                        (re.compile(r"^other\b", re.I).search, fair), (re.compile("linked ?in", re.I).search, fair),
+                        (NAMED_SITE.search, fair), (lambda o: True, fair)):
+        for o in among:
             if test(o.strip()):
                 return o
     return None
@@ -216,6 +259,90 @@ def pick_degree(value: str, options: list[str], now: str = "") -> str | None:
     if not hits:
         return None
     return match_option(value, hits) or (now and match_option(now, hits)) or min(hits, key=len)
+
+
+MONTHS = "january february march april may june july august september october november december".split()
+
+
+def month_year(text: str) -> tuple[int, int] | None:
+    """(9, 2025) from "9 2025", "09/2025", "2025-09" or "Sept. 2025"."""
+    year = re.search(r"\b(19|20)\d\d\b", text)
+    if not year:
+        return None
+    rest = text[:year.start()] + " " + text[year.end():]
+    word = re.search(r"\b(" + "|".join(m[:3] for m in MONTHS) + r")[a-z]*", rest, re.I)
+    digits = re.search(r"\d+", rest)
+    month = next(i for i, m in enumerate(MONTHS, 1) if m.startswith(word.group(1).lower())) if word else int(digits.group()) if digits else 0
+    return (month, int(year.group())) if 1 <= month <= 12 else None
+
+
+# Which part of a form we're in, from the question above. A bare "Start date"
+# means college after "School", and a job after "Company".
+_COLLEGE = _rx(r"^(name of )?(school|college|university|institution)\b|^degree|^(field|area|course) of study|^major|^minor|^discipline|\bgpa\b|^overall result|^education")
+_JOB = _rx(r"^(company|employer|job title|position|title|role description|organi[sz]ation)\b")
+_BARE_DATE = _rx(r"^\W*(start|end|from|to|first|last|begin\w*|dates? attended|month|year|expected|actual|graduat\w*|i currently|current(ly)?)\b")
+_GRADUATION = _rx(r"^(?!.*\b(high school|if|after|before|since|until)\b)(.*\b(when|what|expected|anticipated|estimated)\b.{0,40}\bgraduat(e|ion|ing)\b|graduation\b.{0,20}\b(date|month|year|term)\b)")
+
+
+def form_part(label: str, before: str) -> str:
+    """"college", "job" or "", given the question and the part it follows."""
+    return "job" if _JOB.search(label) else "college" if _COLLEGE.search(label) else before if _BARE_DATE.search(label) else ""
+
+
+def college_date(field: dict, part: str) -> tuple[str, str] | None:
+    """(profile key, "month" | "year" | "both") if this asks when you started or
+    finish college."""
+    label, name = field["label"], field.get("name", "")
+    if field["kind"] not in ("text", "select", "listbox", "combobox") or len(label) > 100 or re.search(
+            r"work|employ|job|certif|licen|language|signed", name, re.I) or re.search(r"\bday\b", label.split("\u2014")[-1], re.I):
+        return None
+    graduation = bool(_GRADUATION.search(label))
+    if not graduation:
+        if part == "job" or not (part == "college" or re.search(r"^education|attended|^(start|end)-(month|year)--0$", name, re.I)
+                                 or re.search(r"\b(school|college|university|education|degree|attend(ed|ance)?)\b", label, re.I)):
+            return None
+        if re.search(r"high school", label, re.I) or not re.search(r"\b(date|dates|month|year|from|to)\b", label, re.I):
+            return None
+    own, source = label.split("\u2014")[0], None
+    for text in (own, name):  # the label first; Workday's names say firstYearAttended
+        if graduation or re.search(r"\b(end|last|finish|complet\w*|graduat\w*|expected)\b|^\W*to\b|^end|lastYear", text, re.I):
+            source = "graduation"
+        elif re.search(r"\b(start|began|begin|enroll?ed|first)\b|^\W*from\b|^start|firstYear", text, re.I):
+            source = "education_start"
+        if source:
+            break
+    if not source:
+        return None
+    asked = label.split("\u2014")[-1]
+    month, year = re.search(r"\bmonth\b|\bmm\b", asked, re.I), re.search(r"\byear\b|\byyyy\b", asked, re.I)
+    return source, "month" if month and not year else "year" if year and not month else "both"
+
+
+def pick_month(month: int, options: list[str]) -> str | None:
+    """September, Sep, 9, 09 or "09 - September", whichever the list uses."""
+    name = MONTHS[month - 1]
+    hits = [o for o in options if (w := re.findall(r"[a-z]+", o.lower())) and any(len(x) >= 3 and name.startswith(x) for x in w)
+            or not w and re.findall(r"\d+", o) and int(re.findall(r"\d+", o)[0]) == month]
+    return hits[0] if len(hits) == 1 else None
+
+
+def write_date(field: dict, when: tuple[int, int], ask: str) -> str | None:
+    """The date the way this box takes it, or None if none of its choices fit."""
+    (month, year), options = when, field.get("options") or []
+    if options:
+        if ask == "month":
+            return pick_month(month, options)
+        if ask == "both" and (hits := [o for o in options if len(re.findall(r"\d{4}", o)) == 1 and month_year(o) == when]):
+            return hits[0] if len(hits) == 1 else None
+        return next((o for o in options if o.strip() == str(year)), None)
+    if field["kind"] != "text":  # a list that couldn't be read yet
+        return {"month": MONTHS[month - 1].title(), "year": str(year)}.get(ask, f"{MONTHS[month - 1].title()} {year}")
+    kind = field.get("inputType")
+    if ask == "both":
+        if kind == "date" or re.search(r"\bdd\b", field["label"], re.I):
+            return None  # wants a day too
+        return f"{year}-{month:02}" if kind == "month" else f"{MONTHS[month - 1].title()} {year}" if re.search(r"\bwhen\b|\?", field["label"], re.I) else f"{month:02}/{year}"
+    return f"{month:02}" if ask == "month" else str(year)
 
 
 def _norm(s: str) -> str:

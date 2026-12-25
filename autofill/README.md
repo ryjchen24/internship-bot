@@ -30,8 +30,9 @@ in the Chrome you already use, signed in as you:
 2. Click its icon and copy the token.
 3. Paste it under **Profile > Browser** and press **Connect**.
 
-If that account has a window open, forms open there; if not, one opens. They sit in
-a tab group called "Internship autofill". While a form is waiting for you, Chrome
+If that account has a window open, forms open there as ordinary tabs; if not, one
+opens. If the autofill app restarts while a form is waiting, it can't find that tab
+again: finish the form there yourself, or press **Fill again**. While a form is waiting for you, Chrome
 shows a bar saying the extension is debugging the browser. Leave it: it goes away
 once you've applied or closed the form's tab.
 
@@ -82,10 +83,18 @@ and press **Keep filling**.
 
 **Workday:** each company has a separate Workday account. The first time, sign in
 or create the account in the tab that opens, let Chrome save the password, and
-filling carries on by itself. It stops at the Review page.
+filling carries on by itself. It stops at the Review page. Your resume is attached
+once: Workday carries over the one it reads at the start, so no second copy is added.
 
-**"How did you hear about us?"** is answered with the company's careers page, or a
-job board if that isn't a choice, or else "Other".
+**"How did you hear about us?"** is answered with the company's careers page, or else a
+job board, "Other", LinkedIn, or any other neutral choice. It never picks a referral,
+school, club or event.
+
+**College start and end dates** come straight from Profile, as a month name, number or
+year, whichever the form wants. Dates for jobs are filled separately from your resume.
+
+**Family at the company, conflicts, other offers or deadlines, and referrals** get a No.
+Change those under **Background** and **Preferences** in Profile.
 
 **Talent communities** get a No, even if the site has already picked Yes. Change that
 under **Preferences** in Profile.
@@ -99,7 +108,7 @@ degree you've *finished* use the separate answer below it.
 - Anything not covered by your profile, resume or remembered answers
 - Social security numbers, bank details, passwords and similar: always
 - "I certify" and terms boxes, unless you turn that on in Profile
-- Salary, criminal history, relatives at the company, and similar questions,
+- Salary, criminal history, drug tests, and similar questions,
   until you answer them once under **Background**, **Preferences** or **Work
   eligibility** in Profile
 - Statements that you didn't use AI, and signatures unless you turn those on

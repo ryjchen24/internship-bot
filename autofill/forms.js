@@ -1,7 +1,8 @@
 // Reads every question on the page. Returns [{uid, kind, label, ...}] and tags
 // each control with data-af="<uid>" so filler.py can find it again.
 () => {
-  const clean = s => (s || '').replace(/[\u2731*]+\s*$/g, '').replace(/\s+/g, ' ').trim();
+  // "current value is 8/2026" is Workday reading a date box aloud, not its question.
+  const clean = s => (s || '').replace(/\bcurrent value is\s+\S+/gi, '').replace(/[\u2731*]+\s*$/g, '').replace(/\s+/g, ' ').trim();
   const shown = e => {
     if (!e) return false;
     const r = e.getBoundingClientRect(), c = getComputedStyle(e);

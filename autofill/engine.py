@@ -27,6 +27,10 @@ WD_ERROR = '[data-automation-id="errorBanner"], [data-automation-id="errorMessag
 SUBMITTED = re.compile(r"(application|submission) (has been |was |is )?(successfully )?(submitted|received)|successfully (submitted|applied)|"
                        r"thank(s| you)( so much| very much)? for (applying|submitting|your (application|submission))", re.I)
 WD_UPLOADED = '[data-automation-id="file-upload-successful"]'
+WD_FILE = WD_UPLOADED + ', [data-automation-id="file-upload-item"], [data-automation-id="file-upload-item-name"], [data-automation-id="delete-file"]'
+CARRY_WAIT = 10  # seconds for Workday to show the resume it read at the start
+OUT_OF_REACH = ("The autofill app lost touch with this form's tab. If it's still open in Chrome, finish it there and press "
+                "\u201cI submitted it\u201d. If not, press Fill again")
 UPLOAD_WAIT = 40  # seconds
 # Buttons that only move to the next page of a form. Anything else is yours to press.
 NEXT = re.compile(r"^\W*(next|next (step|page|section)|continue|continue to (the )?next (step|page|section)|save (and|&) (continue|next)|"
@@ -81,6 +85,8 @@ class Engine:
         for job in store.list():
             if job["status"] in ("queued", "filling", "login"):
                 store.set(job["id"], status="error", message="Interrupted by a restart. Press Fill again")
+        if own_chrome.load():
+            self._lose_tabs(job["id"] for job in store.list())
 
     # ---------------------------------------------------------------- browser
 
@@ -90,7 +96,7 @@ class Engine:
         async with self.launch_lock:
             if self.browser and self.browser.is_connected():
                 return self.browser
-            self.pages.clear()
+            self._forget_pages()
             self.pw = self.pw or await async_playwright().start()
             if settings := own_chrome.load():
                 return await self._connect_own(settings)
@@ -132,17 +138,25 @@ class Engine:
             log.warning("Couldn't connect to your Chrome: %s", text[:300])
             raise Stop("error", "Couldn't connect to your Chrome. Check that the Playwright Extension is on, "
                                 "then paste its token again on the Profile page") from None
-        by_url = {page.url: page for page in self.browser.contexts[0].pages}
-        for job in self.store.list():
-            if job.get("tab_url") in by_url:
-                self.pages[job["id"]] = by_url[job["tab_url"]]
         return self.browser
+
+    def _lose_tabs(self, jids) -> None:
+        for jid in jids:
+            job = self.store.get(jid)
+            if job and job["status"] in ("ready", "needs_you"):
+                self.store.set(jid, message=OUT_OF_REACH)
+
+    def _forget_pages(self) -> None:
+        """Tabs in your own Chrome can't be found again on a new connection."""
+        if own_chrome.load():
+            self._lose_tabs(self.pages)
+        self.pages.clear()
 
     async def disconnect(self) -> None:
         """Let go of Chrome. Its tabs stay open."""
         async with self.launch_lock:
             browser, self.browser = self.browser, None
-            self.pages.clear()
+            self._forget_pages()
             if browser and browser.is_connected():
                 await browser.close()
 
@@ -179,17 +193,7 @@ class Engine:
 
     def tab_open(self, jid: str) -> bool:
         page = self.pages.get(jid)
-        if page and not page.is_closed():
-            return True
-        # Not connected to your Chrome right now, so go by what was left there.
-        connected = self.browser and self.browser.is_connected()
-        return bool(own_chrome.load() and not connected and (self.store.get(jid) or {}).get("tab_url"))
-
-    def _note_tab(self, jid: str, page: Page) -> None:
-        """Remember where a job's tab is, to find it after a restart."""
-        job = self.store.get(jid)
-        if job and not page.is_closed() and page.url != "about:blank" and job.get("tab_url") != page.url:
-            self.store.set(jid, tab_url=page.url)
+        return bool(page and not page.is_closed())
 
     @staticmethod
     def _running_port(port_file) -> int | None:
@@ -242,7 +246,6 @@ class Engine:
         if page and not page.is_closed():
             return page
         if own:
-            self.store.set(jid, tab_url="")
             await self._drop_blank_tabs()
         return None
 
@@ -289,7 +292,6 @@ class Engine:
         page = self.pages.pop(jid, None)
         if page and not page.is_closed():
             await page.close()
-            self.store.set(jid, tab_url="")
 
     async def notice_submitted(self) -> list[str]:
         """Jobs you have just submitted yourself: the form is gone from their
@@ -298,7 +300,6 @@ class Engine:
         await self._release()
         for jid, page in list(self.pages.items()):
             job = self.store.get(jid)
-            self._note_tab(jid, page)
             if not job or job["status"] not in ("ready", "needs_you") or self.busy(jid) or page.is_closed():
                 continue
             try:
@@ -364,7 +365,6 @@ class Engine:
             finally:
                 if page and not page.is_closed():
                     await filler.guard(page, False)  # hand the form over to you
-                    self._note_tab(jid, page)
 
     def _notify(self, jid: str, message: str) -> None:
         if config.HEADLESS:
@@ -404,32 +404,24 @@ class Engine:
         saved = job.get("edits") or {}
         old = [f for f in job.get("fields") or [] if f.get("section", "") != section]
         records: dict[str, dict] = {}
-        attached = set()
+        boxes: set[str] | None = None  # upload boxes seen when the resume went in
 
         workday = await self._is_workday(page)
         for _ in range(3):  # answering can reveal follow-up questions
             fields = await filler.extract(page)
             if workday:  # its resume box is only labelled "Upload a file"
-                path = profile_mod.resume_path()
-                already = bool(path) and path.name in await self._body(page)
                 for f in fields:
                     if f["kind"] == "file" and policy.classify(f)[0] == "file":
                         f["name"] += " resume"
-                        f["value"] = path.name if already else f["value"]
-            resumes = [f for f in fields if policy.classify(f)[0] == "resume" and f["uid"] not in attached and not f["value"]]
-            if resumes and (path := profile_mod.resume_path()):
+            resumes = [f for f in fields if policy.classify(f)[0] == "resume"]
+            if resumes and boxes is None:
                 # First, because many sites parse it and pre-fill other boxes.
-                self.store.set(jid, message="Attaching your resume")
-                for f in resumes:
-                    before = await page.locator(WD_UPLOADED).count() if workday else 0
-                    ok, note = await filler.fill(page, f, [str(path)])
-                    if ok and workday:
-                        ok, note = await self._workday_uploaded(page, path.name, before)
-                    attached.add(f["uid"])
-                    records[f["uid"]] = f | {"answer": [path.name], "state": "filled" if ok else "failed", "basis": "profile", "note": note}
-                await page.wait_for_timeout(RESUME_PARSE_MS)
-                await filler.guard(page, True)
-                fields = [f for f in await filler.extract(page) if not (workday and f["kind"] == "file")]
+                boxes = {f["name"] for f in resumes}
+                records |= await (self._resume_workday if workday else self._resume)(jid, page, resumes, old)
+                fields = await filler.extract(page)
+            # Once a file is in, its box often comes back empty or renamed
+            # ("Replace file"). Filling that would attach a second copy.
+            fields = [f for f in fields if not (f["kind"] == "file" and boxes and (f["name"] in boxes or f["name"] + " resume" in boxes))]
             fresh = [f for f in fields if f["uid"] not in records]
             if not fresh:
                 break
@@ -458,6 +450,46 @@ class Engine:
             out.append(rec)
         self.store.set(jid, fields=old + out)
         return out
+
+    async def _upload_resume(self, jid: str, page: Page, f: dict, workday: bool = False) -> dict:
+        path = profile_mod.resume_path()
+        self.store.set(jid, message="Attaching your resume")
+        before = await page.locator(WD_UPLOADED).count() if workday else 0
+        ok, note = await filler.fill(page, f, [str(path)])
+        if ok and workday:
+            ok, note = await self._workday_uploaded(page, path.name, before)
+        await page.wait_for_timeout(RESUME_PARSE_MS)
+        await filler.guard(page, True)
+        return f | {"answer": [path.name], "state": "filled" if ok else "failed", "basis": "profile", "note": note, "category": "resume"}
+
+    async def _resume(self, jid: str, page: Page, resumes: list[dict], old: list[dict]) -> dict[str, dict]:
+        """Put the resume in each box that doesn't have a file yet."""
+        out, name = {}, profile_mod.resume_path().name
+        for f in resumes:
+            if f["value"] or await filler.holds(page, f["uid"], name):
+                out[f["uid"]] = f | {"answer": [f["value"] or name], "state": "filled", "basis": "profile", "note": "", "category": "resume"}
+            else:
+                out[f["uid"]] = await self._upload_resume(jid, page, f)
+        return out
+
+    async def _resume_workday(self, jid: str, page: Page, resumes: list[dict], old: list[dict]) -> dict[str, dict]:
+        """One copy per application. The one given to "Autofill with Resume" is
+        carried over to a later step, where adding another would show twice."""
+        name, first = profile_mod.resume_path().name, resumes[0]
+        rec = {"answer": [name], "state": "filled", "basis": "profile", "note": "", "category": "resume"}
+        earlier = [f for f in old if f.get("category") == "resume" and f["state"] != "blank"]
+        end = time.monotonic() + (CARRY_WAIT if earlier else 2)
+        listed = found = False
+        while not (listed or found) and time.monotonic() < end:
+            await page.wait_for_timeout(400)
+            listed, found = name in await self._body(page), bool(await page.locator(WD_FILE).count())
+        if listed:
+            return {first["uid"]: first | rec}
+        if found:
+            return {first["uid"]: first | rec | {"answer": [], "note": "A file was already attached here, so yours wasn't added. Check it's the right one"}}
+        if any(not re.search("autofill", f.get("section", ""), re.I) for f in earlier):
+            return {first["uid"]: first | rec | {"answer": [], "state": "blank", "note": "Your resume is already on this application, so it wasn't added again"}}
+        return {first["uid"]: await self._upload_resume(jid, page, first, workday=True)}
 
     async def _put(self, jid: str, page: Page, rec: dict, values: list[str]) -> tuple[bool, str]:
         """Fill one record; cover letters may need typing into a box or a PDF."""
@@ -704,7 +736,7 @@ class Engine:
             if page:
                 await filler.guard(page, True)
                 try:
-                    ok, note = await self._put(jid, page, rec, values)
+                    ok, note = await self._put(jid, page, rec | {"basis": "you"}, values)
                 except PWError as e:
                     note = "Couldn't update the form: " + str(e).split("\n")[0][:120]
                 finally:
