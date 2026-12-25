@@ -222,7 +222,7 @@ async function detail(force) {
     showRole(box, role, previews.get(role.url));
     if (!previews.has(role.url)) {
       let p;
-      try { p = await api('/api/preview?' + new URLSearchParams({ u: role.url, c: role.company })); previews.set(role.url, p); } catch { p = { description: '' }; }
+      try { p = await api('/api/preview?' + new URLSearchParams({ u: role.url, c: role.company, t: role.title })); if (p.description || p.closed) previews.set(role.url, p); } catch { p = { description: '', why: 'busy' }; }
       if (picked !== here || jobFor(role.id)) return;
       showRole(box, role, p);
     }
@@ -237,6 +237,10 @@ const siteName = host => host && (SITES[host.split('.').slice(-2).join('.')] || 
 const facts = (...pairs) => h('dl', { className: 'facts' }, pairs.filter(([, v]) => v).map(([k, v]) => h('div', {}, h('dt', {}, k), h('dd', {}, v))));
 const posting = url => h('a', { className: 'btn', href: url, target: '_blank', rel: 'noopener noreferrer' }, 'Open posting');
 
+const noText = why => h('p', { className: 'desc meta' }, why === 'blocked' ? 'This site doesn\u2019t let apps read its postings. Open the posting to read it.'
+  : why === 'busy' ? 'This site isn\u2019t answering right now. It will be tried again later, or open the posting to read it.'
+    : 'The description couldn\u2019t be found on this page. Open the posting to read it.');
+
 async function take(role, start) {
   const r = await api('/api/add', { url: role.url, company: role.company, title: role.title, start });
   toast(start ? `Filling in ${role.company}. You can keep browsing` : `Saved ${role.company}`);
@@ -250,7 +254,7 @@ function showRole(box, role, p) {
     facts(['Location', role.locations.join(' / ')], ['Sent to Discord', role.at && `${day(role.at)}, ${clock(role.at)}`], ['Posted', role.posted && (dateOnly(role) ? day(postedAt(role)) : `${day(role.posted)}, ${clock(role.posted)}`)], ['Apply on', p && siteName(p.host)]),
     role === linked ? h('p', { className: 'status' }, `This link isn\u2019t in your Discord alerts yet. It goes to ${new URL(role.url).host}. Only add it if you opened it from Discord.`) : '',
     p && p.closed && h('p', { className: 'status error' }, 'This posting looks closed.') || '',
-    !p ? h('p', { className: 'desc meta' }, 'Loading the posting\u2026') : p.description ? prose(p.description) : h('p', { className: 'desc meta' }, 'There\u2019s no preview for this site. Open the posting to read it.'));
+    !p ? h('p', { className: 'desc meta' }, 'Loading the posting\u2026') : p.description ? prose(p.description) : p.closed ? '' : noText(p.why));
 }
 async function act(job, name) { await api(`/api/job/${job.id}/do/${name}`, {}); await tick(true); }
 function pickNext(job) {
@@ -288,7 +292,7 @@ function showJob(box, job) {
     job.message || s === 'submitted' ? h('p', { className: 'status ' + s }, job.message || `Applied ${job.applied ? ago(job.applied) : ''}`) : '',
     job.fields.length && s !== 'submitted' ? '' : facts(['Location', (job.locations || []).join(' / ')], ['Apply on', siteName(job.host)]),
     ...(job.fields.length && s !== 'submitted' ? sheet(job).filter(Boolean)
-      : [job.description ? prose(job.description) : h('p', { className: 'desc meta' }, job.looked_up ? 'There\u2019s no preview for this site. Open the posting to read it.' : 'Loading the posting\u2026')]));
+      : [job.description ? prose(job.description) : job.closed ? '' : job.looked_up ? noText(job.why) : h('p', { className: 'desc meta' }, 'Loading the posting\u2026')]));
 }
 
 const CHECK = { drafted: 'Drafted for you, so read it before sending', inferred: 'Worked out from your resume', eligibility: 'Work eligibility, so make sure it\u2019s right',

@@ -73,8 +73,16 @@ site confirms your application. If one doesn't, press **I submitted it**.
 Keys: arrows move through the list, `F` fills in, `S` saves, `O` opens the filled
 form, `R` removes, `/` searches.
 
-Greenhouse, Ashby, Lever and Workday have dedicated support. Other sites get a
-best-effort fill.
+**Descriptions** are shown for postings on any site, and are read in the background
+before you click, so they open at once. Job systems with public data (Greenhouse,
+Ashby, Lever, Workday, SmartRecruiters, Workable, Oracle, BambooHR, Eightfold) are asked
+directly. Any other page is read as is, or in a hidden Chrome that has none of your
+sign-ins if it needs scripts to show anything. A few sites (Tesla, for one) turn
+automatic readers away; those say so, and **Open posting** still works. If a site
+is down, it's tried again later.
+
+For filling in forms, Greenhouse, Ashby, Lever and Workday have dedicated support.
+Other sites get a best-effort fill.
 
 **Forms with several pages:** it fills each page and presses Next, Continue or Save
 and Continue for you. It stops when a required question needs you, at a page that can

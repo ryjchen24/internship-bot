@@ -1,63 +1,25 @@
 """Finds a posting's description and its actual application form.
 
-Only talks to the public job-board APIs, using IDs parsed from the link; it
-never fetches an arbitrary URL that a link handed us."""
+Job systems with a public API are asked directly, using IDs parsed from the
+link. Anything else is read off the page itself (see reader.py)."""
 
-import html
 import logging
 import re
-from html.parser import HTMLParser
 from urllib.parse import parse_qs, quote, unquote, urlparse
 
 import requests
 
 import sources
 
+from . import fetch, reader
+from .reader import to_text
+
 log = logging.getLogger(__name__)
 SLUG = re.compile(r"^[\w.%-]{1,80}$")
 
 
-class _Text(HTMLParser):
-    BLOCK = {"p", "div", "br", "li", "ul", "ol", "h1", "h2", "h3", "h4", "h5", "tr", "section"}
-
-    def __init__(self):
-        super().__init__()
-        self.parts, self.skip = [], 0
-
-    def handle_starttag(self, tag, attrs):
-        if tag in ("script", "style"):
-            self.skip += 1
-        if tag in self.BLOCK:
-            self.parts.append("\n")
-        if tag == "li":
-            self.parts.append("• ")
-
-    def handle_endtag(self, tag):
-        if tag in ("script", "style"):
-            self.skip = max(0, self.skip - 1)
-        if tag in self.BLOCK:
-            self.parts.append("\n")
-
-    def handle_data(self, data):
-        if not self.skip:
-            self.parts.append(data)
-
-
-def to_text(markup: str) -> str:
-    if "&lt;" in markup and "<" not in markup:  # Greenhouse double-escapes
-        markup = html.unescape(markup)
-    parser = _Text()
-    parser.feed(markup or "")
-    text = re.sub(r"[ \t\xa0]+", " ", "".join(parser.parts))
-    return re.sub(r"\n\s*\n+", "\n\n", re.sub(r" *\n *", "\n", text)).replace("• \n", "• ").strip()
-
-
 def _json(url: str):
-    resp = requests.get(url, timeout=15, headers={"Accept": "application/json"})
-    if resp.status_code == 404:
-        return None
-    resp.raise_for_status()
-    return resp.json()
+    return fetch.get_json(url)
 
 
 def _host_is(host: str, domain: str) -> bool:
@@ -109,12 +71,86 @@ def _board_slug(company: str) -> list[str]:
             if b["ats"] == "greenhouse" and b["company"].lower() == (company or "").lower()]
 
 
-def details(url: str, company: str = "") -> dict:
-    """Best-effort {title, locations, description, closed} from public APIs."""
-    info = parse(url)
+def _smartrecruiters(host, seg, q):
+    d = _json(f"https://api.smartrecruiters.com/v1/companies/{quote(seg[0])}/postings/{re.match(r'[0-9a-f]{8}-[0-9a-f-]{27}|[0-9]+', seg[1])[0]}")
+    if not d:
+        return {"closed": True}
+    parts = ((d.get("jobAd") or {}).get("sections") or {}).values()
+    place = d.get("location") or {}
+    return {"title": d.get("name"), "locations": [place.get("fullLocation") or ", ".join(x for x in (place.get("city"), place.get("region")) if x)],
+            "description": "\n\n".join(f"{x.get('title') or ''}\n{to_text(x['text'])}".strip() for x in parts if isinstance(x, dict) and x.get("text"))}
+
+
+def _workable(host, seg, q):
+    at = seg.index("j")
+    d = _json(f"https://apply.workable.com/api/v2/accounts/{quote(seg[at - 1])}/jobs/{quote(seg[at + 1])}")
+    if not d:
+        return {"closed": True}
+    places = [", ".join(x for x in (p.get("city"), p.get("region"), p.get("country")) if x) for p in d.get("locations") or []]
+    return {"title": d.get("title"), "locations": places,
+            "description": "\n\n".join(f"{name}\n{to_text(d[k])}".strip() for k, name in
+                                       (("description", ""), ("requirements", "Requirements"), ("benefits", "Benefits")) if d.get(k))}
+
+
+def _oracle(host, seg, q):
+    m = re.search(r"/sites/([\w-]+)/(?:.*/)?(?:job|preview)/([\w-]+)", "/" + "/".join(seg))
+    d = _json(f"https://{host}/hcmRestApi/resources/latest/recruitingCEJobRequisitionDetails?expand=all&onlyData=true"
+              f"&finder=ById;Id=%22{m[2]}%22,siteNumber={m[1]}")
+    if not (d or {}).get("items"):
+        return {"closed": True}
+    j = d["items"][0]
+    parts = [("", "ExternalDescriptionStr"), ("Responsibilities", "ExternalResponsibilitiesStr"), ("Qualifications", "ExternalQualificationsStr"),
+             ("About the company", "CorporateDescriptionStr"), ("About the team", "OrganizationDescriptionStr")]
+    return {"title": j.get("Title"), "locations": [j.get("PrimaryLocation") or "", *(x.get("Name") or "" for x in j.get("secondaryLocations") or [])],
+            "description": "\n\n".join(f"{name}\n{to_text(j[k])}".strip() for name, k in parts if j.get(k))}
+
+
+def _bamboohr(host, seg, q):
+    d = _json(f"https://{host}/careers/{next((s for s in seg if s.isdigit()), (q.get('id') or [''])[0])}/detail")
+    j = ((d or {}).get("result") or {}).get("jobOpening")
+    if not j:
+        return {"closed": True}
+    place = j.get("location") or {}
+    return {"title": j.get("jobOpeningName"), "locations": [", ".join(x for x in (place.get("city"), place.get("state")) if x)],
+            "description": to_text(j.get("description") or "")}
+
+
+def _eightfold(host, seg, q):
+    jid = next((s for s in seg if s.isdigit()), (q.get("pid") or [""])[0])
+    d = _json(f"https://{host}/api/apply/v2/jobs/{int(jid)}")
+    return {"title": d.get("posting_name") or d.get("name"), "locations": d.get("locations") or [d.get("location") or ""],
+            "description": to_text(d.get("job_description") or "")} if d else {"closed": True}
+
+
+# Sites whose pages are empty without scripts but whose data is public.
+APIS = {"smartrecruiters.com": _smartrecruiters, "workable.com": _workable, "oraclecloud.com": _oracle, "bamboohr.com": _bamboohr, "eightfold.ai": _eightfold}
+
+
+def details(url: str, company: str = "", title: str = "") -> dict:
+    """Best-effort {title, locations, description, closed}, from any site.
+    {"render": True} means the page has to be opened in a browser to tell."""
+    d = _from_api(url, company)
+    if d.get("description"):
+        return d
+    page = reader.read(url, title)
+    if page.get("board"):  # a company page showing a Greenhouse job
+        d = _from_api(f"https://boards.greenhouse.io/{page['board']}/jobs/{parse(url).get('job')}", company)
+        if d.get("description"):
+            return d
+    if d.get("closed") and not page.get("description"):
+        return {"closed": True}  # some open jobs are missing from the API, so the page had its say
+    return {k: v for k, v in d.items() if v and k != "closed"} | page
+
+
+def _from_api(url: str, company: str) -> dict:
+    info, u = parse(url), urlparse(url)
     try:
+        for domain, ask in APIS.items():
+            if _host_is(u.netloc.lower(), domain):
+                return ask(u.netloc.lower(), [s for s in u.path.split("/") if s], parse_qs(u.query))
         if info["ats"] == "greenhouse":
-            for slug in [info["slug"]] if info["slug"] else _board_slug(company):
+            guess = re.sub(r"[^a-z0-9]", "", (company or "").lower())
+            for slug in [info["slug"]] if info["slug"] else [*_board_slug(company), *([guess] if guess else [])]:
                 d = _json(f"https://boards-api.greenhouse.io/v1/boards/{quote(slug)}/jobs/{info['job']}")
                 if d:
                     return {"title": d.get("title"), "locations": [(d.get("location") or {}).get("name") or ""],
@@ -141,15 +177,18 @@ def details(url: str, company: str = "") -> dict:
             lists = "\n\n".join(f"{x.get('text', '')}\n{to_text(x.get('content', ''))}" for x in d.get("lists", []))
             return {"title": d.get("text"), "locations": [(d.get("categories") or {}).get("location") or ""],
                     "description": "\n\n".join(x for x in (d.get("descriptionPlain"), lists, d.get("additionalPlain")) if x)}
-        if info["ats"] == "workday" and _host_is(info["wd_host"], "myworkdayjobs.com"):
-            m = re.match(r"^(?:/[a-z]{2}-[A-Z]{2})?/([^/]+)(/job/.+)$", info["wd_path"])
+        if info["ats"] == "workday":
+            if _host_is(info["wd_host"], "myworkdayjobs.com"):
+                m = re.match(r"^(?:/[a-z]{2}-[a-z]{2})?()/([^/]+)(/job/.+)$", info["wd_path"], re.I)
+            else:
+                m = re.match(r"^(?:/[a-z]{2}-[a-z]{2})?/recruiting/([^/]+)/([^/]+)(/job/.+)$", info["wd_path"], re.I)
             if m:
-                tenant = info["wd_host"].split(".")[0]
-                d = _json(f"https://{info['wd_host']}/wday/cxs/{tenant}/{m.group(1)}{m.group(2)}")
+                tenant = m.group(1) or info["wd_host"].split(".")[0]
+                d = _json(f"https://{info['wd_host']}/wday/cxs/{tenant}/{m.group(2)}{m.group(3)}")
                 j = (d or {}).get("jobPostingInfo")
                 if j:
                     return {"title": j.get("title"), "locations": [j.get("location") or "", *(j.get("additionalLocations") or [])],
                             "description": to_text(j.get("jobDescription") or ""), "closed": j.get("canApply") is False}
-    except (requests.RequestException, ValueError, KeyError, AttributeError) as exc:
+    except (requests.RequestException, ValueError, LookupError, AttributeError, TypeError) as exc:
         log.warning("No details for %s: %s", url, exc)
     return {}

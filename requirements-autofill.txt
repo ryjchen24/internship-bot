@@ -5,3 +5,4 @@ aiohttp>=3.10
 playwright>=1.66
 pypdf>=5.0
 fpdf2>=2.8
+lxml>=6.0

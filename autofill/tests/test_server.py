@@ -54,6 +54,32 @@ class ServerTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((await connect({"token": ""})).status, 200)
         self.assertIsNone(own_chrome.load())
 
+    async def test_postings_are_read_once_and_kept(self):
+        ask = lambda u, **h: self.client.get("/api/preview", params={"u": u, "c": "Acme", "t": "SWE Intern"}, headers=H | h)  # noqa: E731
+        self.assertEqual((await ask("https://a.com/1", **{"Sec-Fetch-Site": "cross-site"})).status, 403, "other sites can't have pages read")
+        postings.details.assert_not_called()
+        for r in await asyncio.gather(*(ask("https://a.com/1") for _ in range(4))):
+            self.assertEqual((await r.json())["description"], "Hi")
+        self.assertEqual(postings.details.call_count, 1)
+        self.assertEqual(self.app[server.READING], {})
+        added = await (await self.client.post("/api/add", headers=W, json={"url": "https://a.com/1", "company": "Acme", "title": "SWE Intern"})).json()
+        await asyncio.gather(*self.app[server.TASKS])
+        self.assertEqual((await (await self.client.get(f"/api/job/{added['id']}", headers=H)).json())["description"], "Hi")
+        self.assertEqual(postings.details.call_count, 1, "saving it uses what was already read")
+
+    async def test_pages_that_gave_nothing_are_tried_again_later(self):
+        store, link = self.app[server.STORE], job_id("https://a.com/2")
+        postings.details.return_value = {"render": True, "why": "busy"}
+        with mock.patch.object(self.app[server.BROWSER], "read", return_value={"why": "blocked"}) as browser:
+            for _ in range(2):
+                d = await (await self.client.get("/api/preview", params={"u": "https://a.com/2"}, headers=H)).json()
+                self.assertEqual((d["description"], d["why"]), ("", "blocked"))
+            self.assertEqual(browser.call_count, 1)
+            store.db.execute("UPDATE postings SET at=at-61")
+            postings.details.return_value = {"description": "Back up"}
+            d = await (await self.client.get("/api/preview", params={"u": "https://a.com/2"}, headers=H)).json()
+        self.assertEqual((d["description"], store.posting(link)["tries"]), ("Back up", 2))
+
     async def test_other_sites_cannot_read_or_act(self):
         self.assertEqual((await self.client.get("/api/profile", headers={"Host": "evil.com:8765"})).status, 403)
         self.assertEqual((await self.client.post("/api/profile", headers=H, json={})).status, 403)

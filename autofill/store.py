@@ -24,6 +24,8 @@ def connect() -> sqlite3.Connection:
             message TEXT DEFAULT '', added REAL, updated REAL, data TEXT DEFAULT '{}');
         CREATE TABLE IF NOT EXISTS answers(
             question TEXT PRIMARY KEY, label TEXT, answer TEXT, updated REAL);
+        CREATE TABLE IF NOT EXISTS postings(
+            id TEXT PRIMARY KEY, data TEXT, tries INTEGER, at REAL);
     """)
     config.DB_FILE.chmod(0o600)
     return db
@@ -85,6 +87,18 @@ class Store:
             cols["data"] = json.dumps(json.loads(row["data"]) | changes)
         cols["updated"] = time.time()
         self.db.execute(f"UPDATE jobs SET {','.join(k + '=?' for k in cols)} WHERE id=?", (*cols.values(), jid))
+
+    def posting(self, link: str) -> dict | None:
+        """What was read from an alert's page, with `tries` and `at`."""
+        row = self.db.execute("SELECT * FROM postings WHERE id=?", (link,)).fetchone()
+        return json.loads(row["data"]) | {"tries": row["tries"], "at": row["at"]} if row else None
+
+    def keep_posting(self, link: str, data: dict) -> None:
+        self.db.execute("INSERT INTO postings VALUES(?,?,1,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data, tries=tries+1, at=excluded.at",
+                        (link, json.dumps(data), time.time()))
+
+    def drop_old_postings(self, days: float) -> None:
+        self.db.execute("DELETE FROM postings WHERE at < ?", (time.time() - days * 86400,))
 
     def remember(self, label: str, answer: str) -> None:
         self.db.execute("INSERT OR REPLACE INTO answers VALUES(?,?,?,?)",

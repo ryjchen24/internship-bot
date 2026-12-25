@@ -17,7 +17,7 @@ from yarl import URL
 
 import sources
 
-from . import alerts, answers, config, llm, own_chrome, postings, profile as profile_mod
+from . import alerts, answers, config, llm, own_chrome, postings, profile as profile_mod, reader
 from .engine import Engine, Stop
 from .store import Store, job_id
 
@@ -25,8 +25,11 @@ log = logging.getLogger("server")
 WEB = Path(__file__).parent / "web"
 FEED_MAX_AGE = 60
 UNDO_SECONDS = 10
+READ_AHEAD_DAYS = 3  # the alerts the page shows
+READ_AT_ONCE = 4
+RETRY_AFTER = (60, 900, 3600, 6 * 3600)  # seconds before reading a page again that gave nothing
 OUTCOMES = ("Submitted", "Interviewing", "Offer", "Rejected")
-STORE, ENGINE, TASKS, FEED, PREVIEWS = (web.AppKey(n, object) for n in ("store", "engine", "tasks", "feed", "previews"))
+STORE, ENGINE, TASKS, FEED, READING, BROWSER = (web.AppKey(n, object) for n in ("store", "engine", "tasks", "feed", "reading", "browser"))
 
 CSP = ("default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; "
        "base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
@@ -42,6 +45,8 @@ async def protect(request: web.Request, handler):
         origin = request.headers.get("Origin")
         if request.headers.get("X-Autofill") != "1" or (origin and urlparse(origin).netloc.lower() != host):
             raise web.HTTPForbidden(text="Cross-site request refused")
+    elif request.path.startswith("/api/") and request.headers.get("Sec-Fetch-Site", "none") not in ("same-origin", "none"):
+        raise web.HTTPForbidden(text="Cross-site request refused")  # or any website could have pages read here
     resp = await handler(request)
     resp.headers.update({"Content-Security-Policy": CSP, "X-Content-Type-Options": "nosniff",
                          "Referrer-Policy": "no-referrer", "Cache-Control": "no-store"})
@@ -82,7 +87,7 @@ async def add_job(app, url: str, company: str, title: str) -> dict:
     known = app[STORE].find(link)
     if known:
         return known
-    url = (await asyncio.to_thread(sources.resolve_redirect, {"url": url, "normalized_url": ""}))["url"]
+    url = (app[STORE].posting(link) or {}).get("url") or await unwrap(url)
     job = app[STORE].add(url, company[:200] or postings.company_from(url), title[:300] or "Internship", link=link)
     if not job.get("looked_up"):
         background(app, look_up(app, job))
@@ -93,9 +98,69 @@ def tidy(text: str | None) -> str:
     return re.sub(r"[ \t]*\n\s*\n\s*", "\n\n", text or "").strip()
 
 
+async def unwrap(url: str) -> str:
+    return (await asyncio.to_thread(sources.resolve_redirect, {"url": url, "normalized_url": ""}))["url"]
+
+
+def worth_reading(kept: dict | None) -> bool:
+    """Not read yet, or it gave nothing and enough time has passed."""
+    if not kept:
+        return True
+    return not kept["description"] and not kept["closed"] and (
+        time.time() - kept["at"] > RETRY_AFTER[min(kept["tries"], len(RETRY_AFTER)) - 1])
+
+
+async def read_posting(app, link: str, url: str, company: str, title: str) -> dict:
+    """What the posting at this link says, from any site. Kept, so it opens at
+    once next time, and read only once however many ask."""
+    kept = app[STORE].posting(link)
+    if not worth_reading(kept):
+        return kept
+    if link not in app[READING]:
+        task = app[READING][link] = asyncio.create_task(_read_posting(app, link, url, company, title))
+        task.add_done_callback(lambda _: app[READING].pop(link, None))
+    return await asyncio.shield(app[READING][link])
+
+
+async def _read_posting(app, link: str, url: str, company: str, title: str) -> dict:
+    real = await unwrap(url)
+    d = await asyncio.to_thread(postings.details, real, company, title)
+    if d.get("render"):
+        d = d | {"why": ""} | await app[BROWSER].read(real, title)
+    app[STORE].keep_posting(link, {
+        "url": real, "host": urlparse(real).netloc, "title": d.get("title") or "", "locations": [x for x in d.get("locations") or [] if x],
+        "description": tidy(d.get("description")), "closed": bool(d.get("closed")), "why": d.get("why") or ""})
+    return app[STORE].posting(link)
+
+
+async def read_ahead(app) -> None:
+    """Read every alert on the page before you click it, newest first."""
+    while True:
+        try:
+            await refresh_feed(app)
+            app[STORE].drop_old_postings(30)
+            since = time.time() - READ_AHEAD_DAYS * 86400
+            todo = iter([r for r in app[FEED].rows if r["at"] > since and worth_reading(app[STORE].posting(r["id"]))])
+
+            async def worker():
+                for r in todo:
+                    try:
+                        await read_posting(app, r["id"], r["url"], r["company"], r["title"])
+                    except Exception:
+                        log.exception("Reading %s failed", r["url"])
+            await asyncio.gather(*(worker() for _ in range(READ_AT_ONCE)))
+        except Exception:
+            log.exception("Reading ahead failed")
+        await asyncio.sleep(FEED_MAX_AGE * 5)
+
+
 async def look_up(app, job: dict) -> None:
-    d = await asyncio.to_thread(postings.details, job["url"], job["company"])
-    changes = {"looked_up": True, "description": tidy(d.get("description")), "closed": bool(d.get("closed"))}
+    try:
+        d = await read_posting(app, job.get("link") or job["id"], job["url"], job["company"], job["title"])
+    except Exception:
+        log.exception("Reading %s failed", job["url"])
+        d = {}
+    changes = {"looked_up": True, "description": d.get("description") or "", "closed": bool(d.get("closed")), "why": d.get("why") or ""}
     changes["locations"] = [x for x in d.get("locations") or [] if x] or job.get("locations") or []
     if d.get("title"):
         changes["title"] = d["title"]
@@ -112,7 +177,7 @@ async def state(request):
 async def get_job(request):
     job = job_or_404(request)
     return web.json_response(summary(job) | {
-        "description": job.get("description", ""), "closed": job.get("closed", False), "looked_up": job.get("looked_up", False),
+        "description": job.get("description", ""), "closed": job.get("closed", False), "looked_up": job.get("looked_up", False), "why": job.get("why", ""),
         "fields": job.get("fields") or [], "cost": job.get("cost") or 0,
         "tab_open": request.app[ENGINE].tab_open(job["id"])})
 
@@ -279,16 +344,11 @@ async def get_alerts(request):
 
 async def preview(request):
     """A posting's description, without adding it to the queue."""
-    url, cache = request.query.get("u", ""), request.app[PREVIEWS]
+    url = request.query.get("u", "")
     if urlparse(url).scheme not in ("http", "https"):
         raise web.HTTPBadRequest(text="That link isn't a web address")
-    if url not in cache:
-        real = (await asyncio.to_thread(sources.resolve_redirect, {"url": url, "normalized_url": ""}))["url"]
-        d = await asyncio.to_thread(postings.details, real, request.query.get("c", ""))
-        if len(cache) > 300:
-            cache.clear()
-        cache[url] = {"url": real, "host": urlparse(real).netloc, "description": tidy(d.get("description")), "closed": bool(d.get("closed"))}
-    return web.json_response(cache[url])
+    d = await read_posting(request.app, job_id(url), url, request.query.get("c", "")[:200], request.query.get("t", "")[:300])
+    return web.json_response({k: d[k] for k in ("url", "host", "description", "closed", "why")})
 
 
 async def add(request):
@@ -336,6 +396,11 @@ async def on_start(app) -> None:
     app[STORE].purge()
     background(app, watch_submissions(app))
     background(app, check_claude(app))
+    background(app, read_ahead(app))
+
+
+async def on_stop(app) -> None:
+    await app[BROWSER].close()
 
 
 def make_app() -> web.Application:
@@ -343,7 +408,9 @@ def make_app() -> web.Application:
     app = web.Application(middlewares=[protect], client_max_size=12 * 1024 * 1024)
     app[TASKS] = set()
     app[FEED] = alerts.Feed()
-    app[PREVIEWS] = {}
+    app[READING] = {}
+    app[BROWSER] = reader.Browser()
+    app.on_cleanup.append(on_stop)
     app[STORE] = Store()
     app[ENGINE] = Engine(app[STORE])
     app.add_routes([
