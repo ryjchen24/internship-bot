@@ -5,3 +5,5 @@ seen_urls.json.tmp
 __pycache__/
 *.pyc
 .venv/
+# Personal profile backup; this repo is public. The * also covers iCloud "ryan-info 2.md" copies.
+ryan-info*.md

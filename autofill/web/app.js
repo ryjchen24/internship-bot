@@ -4,7 +4,7 @@ const main = $('#main');
 let tab = 'alerts', picked = null;   // picked: the row open on the right
 let jobs = [], missing = [], down = false;
 let feed = { v: '', roles: [], synced: 0 };
-let words = '', starred = false, byPosted = localStorage.sort === 'posted', limit = 120;
+let words = '', show = 'all', byPosted = localStorage.sort === 'posted', limit = 120;
 let drawn = '', listed = '';
 let linked = null;  // the job a Discord link opened, not saved until you say so
 const dirty = new Set(), previews = new Map();
@@ -99,7 +99,7 @@ function readLink(hash) {
 }
 function hits() {
   const ws = words.toLowerCase().split(/\s+/).filter(Boolean);
-  const found = recent().filter(r => (!starred || r.star) &&
+  const found = recent().filter(r => (show === 'all' || (show === 'today' ? daysOld(timeOf(r)) === 0 : r.star)) &&
     (!ws.length || (t => ws.every(w => t.includes(w)))([r.company, r.title, ...r.locations].join(' ').toLowerCase())));
   return byPosted ? found.sort((a, b) => postedAt(b) - postedAt(a)) : found;  // ties stay in Discord's order
 }
@@ -114,8 +114,9 @@ function drawAlerts() {
     h('div', { className: 'left' },
       h('div', { className: 'tools' }, find, h('div', { className: 'switches' },
         h('div', { className: 'switch', role: 'group', 'aria-label': 'Show' },
-          chip('All', 'Every alert', !starred, () => { starred = false; }),
-          chip('Starred', 'Only starred alerts', starred, () => { starred = true; })),
+          chip('All', 'Every alert', show === 'all', () => { show = 'all'; }),
+          chip('Today', `Only alerts ${byPosted ? 'posted' : 'sent'} today`, show === 'today', () => { show = 'today'; }),
+          chip('Starred', 'Only starred alerts', show === 'starred', () => { show = 'starred'; })),
         h('div', { className: 'switch', role: 'group', 'aria-label': 'Sort by' },
           chip('Sent', 'Sort by when it was sent to Discord', !byPosted, sort(false)),
           chip('Posted', 'Sort by when the job was posted', byPosted, sort(true))))),
@@ -133,7 +134,7 @@ function firstAlert() {
 function listAlerts(force) {
   const box = $('.list');
   if (!box) return;
-  const stamp = [new Date().toDateString(), starred, byPosted, words, limit, picked, feed.v, jobs.map(j => j.id + j.status)].join();
+  const stamp = [new Date().toDateString(), show, byPosted, words, limit, picked, feed.v, jobs.map(j => j.id + j.status)].join();
   if (!force && stamp === listed) return;
   listed = stamp;
   const top = box.scrollTop, found = hits(), out = [];
@@ -150,8 +151,9 @@ function listAlerts(force) {
     if (day(timeOf(r)) !== last) { last = day(timeOf(r)); out.push(h('h2', {}, last, h('span', {}, counts[last]))); }
     out.push(row(r, keyOf(r), { time: byPosted && dateOnly(r) ? '' : clock(timeOf(r)), isNew: seen && r.at > seen }));
   }
-  if (found.length && found.length <= limit) out.push(h('p', { className: 'empty' }, 'That\u2019s everything from the last 2 days.'));
-  if (!found.length) out.push(h('p', { className: 'empty' }, words ? 'Nothing from the last 2 days matches that.' : feed.roles.length ? 'Nothing new in the last 2 days.' : 'Loading alerts\u2026'));
+  const span = show === 'today' ? 'today' : 'the last 2 days';
+  if (found.length && found.length <= limit) out.push(h('p', { className: 'empty' }, `That\u2019s everything from ${span}.`));
+  if (!found.length) out.push(h('p', { className: 'empty' }, words ? `Nothing from ${span} matches that.` : feed.roles.length ? (show === 'today' ? 'Nothing new today yet.' : 'Nothing new in the last 2 days.') : 'Loading alerts\u2026'));
   box.replaceChildren(...out);
   box.scrollTop = top;
 }

@@ -49,8 +49,8 @@ newest at the top, with new ones appearing within about 5 minutes of Discord.
 the channel after every check, so the two can't drift apart.
 The list shows today, yesterday and the day before. Older alerts are hidden, but
 all of them are kept in `alerts.jsonl`.
-**All** or **Starred** picks which alerts you see. **Sent** or **Posted** sorts them
-by when they reached Discord or by when the job was posted. A job with no time next
+**All**, **Today** or **Starred** picks which alerts you see. **Sent** or **Posted** sorts them
+by when they reached Discord or by when the job was posted, and **Today** goes by whichever is on. A job with no time next
 to it only came with a date.
 Click one to read it, then **Fill it in** or **Save**. You can also paste any job link into the search box, or press
 **Review & autofill** on a Discord alert. That only shows the job: nothing is
