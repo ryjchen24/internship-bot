@@ -157,12 +157,13 @@ def _from_api(url: str, company: str) -> dict:
                             "description": to_text(d.get("content") or "")}
             return {"closed": True} if info["slug"] else {}
         if info["ats"] == "ashby":
-            d = _json(f"https://api.ashbyhq.com/posting-api/job-board/{quote(unquote(info['slug']))}")
+            d = _json(f"https://api.ashbyhq.com/posting-api/job-board/{quote(unquote(info['slug']))}?includeCompensation=true")
             for j in (d or {}).get("jobs", []):
                 if j.get("id", "").lower() == info["job"]:
+                    pay = (j.get("compensation") or {}).get("compensationTierSummary")
                     return {"title": j.get("title"),
                             "locations": [j.get("location") or ""] + [s.get("location", "") for s in j.get("secondaryLocations") or []],
-                            "description": j.get("descriptionPlain") or to_text(j.get("descriptionHtml") or "")}
+                            "description": (j.get("descriptionPlain") or to_text(j.get("descriptionHtml") or "")) + (f"\n\nCompensation\n{pay}" if pay else "")}
             if d is None:  # this company turned the API off; its public page still works
                 j = sources.ashby_page(f"{quote(unquote(info['slug']))}/{info['job']}").get("posting")
                 if j:

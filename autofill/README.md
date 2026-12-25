@@ -52,6 +52,8 @@ all of them are kept in `alerts.jsonl`.
 **All**, **Today** or **Starred** picks which alerts you see. **Sent** or **Posted** sorts them
 by when they reached Discord or by when the job was posted, and **Today** goes by whichever is on. A job with no time next
 to it only came with a date.
+**Salary** is read from the posting's text, so it's **N/A** when the posting doesn't say.
+Pay listed only for graduate students is left out when there's undergraduate pay too.
 Click one to read it, then **Fill it in** or **Save**. You can also paste any job link into the search box, or press
 **Review & autofill** on a Discord alert. That only shows the job: nothing is
 kept until you press **Fill it in** or **Save**.

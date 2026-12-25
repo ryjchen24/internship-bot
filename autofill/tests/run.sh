@@ -14,7 +14,7 @@ go upload $T.test_workday_waits_for_the_resume_upload
 go resume $T.test_workday_resume_is_attached_once
 go chrome autofill.tests.test_own_chrome.Settings
 go reader autofill.tests.test_reader
-go offline test_bot $( [ -f autofill/tests/test_server.py ] && echo autofill.tests.test_server )
+go offline test_bot autofill.tests.test_pay $( [ -f autofill/tests/test_server.py ] && echo autofill.tests.test_server )
 rc=0; for p in $pids; do wait "$p" || rc=1; done
 for f in "$OUT"/*; do [ -d "$f" ] && continue; echo "== $(basename "$f")"; grep -vE ' (INFO|WARNING) ' "$f" | tail -${LINES_EACH:-25}; done
 rm -r "$OUT"; exit $rc

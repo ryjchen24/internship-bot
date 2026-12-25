@@ -48,9 +48,9 @@ const ago = t => {
 };
 const clock = t => new Date(t * 1000).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
 const daysOld = t => Math.round((new Date().setHours(0, 0, 0, 0) - new Date(t * 1000).setHours(0, 0, 0, 0)) / 864e5);
-function day(t) {
+function day(t, weekday = 'long') {
   const d = new Date(t * 1000), days = daysOld(t);
-  return days === 0 ? 'Today' : days === 1 ? 'Yesterday' : d.toLocaleDateString([], { weekday: 'long', month: 'short', day: 'numeric' });
+  return days === 0 ? 'Today' : days === 1 ? 'Yesterday' : d.toLocaleDateString([], { weekday, month: 'short', day: 'numeric' });
 }
 const LABEL = { opened: 'Saved', queued: 'Waiting', filling: 'Filling in', login: 'Sign in', needs_you: 'Needs you', ready: 'Ready', error: 'Problem', submitted: 'Applied' };
 const jobFor = id => jobs.find(j => j.id === id || j.link === id);
@@ -236,7 +236,7 @@ const back = () => h('p', { className: 'back' }, h('button', { className: 'link'
 const heading = o => h('div', { className: 'head' }, h('p', {}, o.company), h('h2', {}, o.title));
 const SITES = { 'greenhouse.io': 'Greenhouse', 'ashbyhq.com': 'Ashby', 'lever.co': 'Lever', 'myworkdayjobs.com': 'Workday', 'myworkdaysite.com': 'Workday' };
 const siteName = host => host && (SITES[host.split('.').slice(-2).join('.')] || host.replace(/^www\./, ''));
-const facts = (...pairs) => h('dl', { className: 'facts' }, pairs.filter(([, v]) => v).map(([k, v]) => h('div', {}, h('dt', {}, k), h('dd', {}, v))));
+const facts = (...pairs) => h('dl', { className: 'facts' }, pairs.filter(([, v]) => v).map(([k, v]) => h('div', {}, h('dt', {}, k), h('dd', { title: v }, v))));
 const posting = url => h('a', { className: 'btn', href: url, target: '_blank', rel: 'noopener noreferrer' }, 'Open posting');
 
 const noText = why => h('p', { className: 'desc meta' }, why === 'blocked' ? 'This site doesn\u2019t let apps read its postings. Open the posting to read it.'
@@ -253,7 +253,7 @@ function showRole(box, role, p) {
   box.replaceChildren(back(),
     heading(role),
     h('div', { className: 'acts' }, btn('Fill it in', () => take(role, true), 'main', 'F'), btn('Save', () => take(role, false), '', 'S'), posting((p && p.url) || role.url)),
-    facts(['Location', role.locations.join(' / ')], ['Sent to Discord', role.at && `${day(role.at)}, ${clock(role.at)}`], ['Posted', role.posted && (dateOnly(role) ? day(postedAt(role)) : `${day(role.posted)}, ${clock(role.posted)}`)], ['Apply on', p && siteName(p.host)]),
+    facts(['Location', role.locations.join(' / ')], ['Salary', p ? p.pay || 'N/A' : '\u2026'], ['Sent to Discord', role.at && `${day(role.at, 'short')}, ${clock(role.at)}`], ['Posted', role.posted && (dateOnly(role) ? day(postedAt(role), 'short') : `${day(role.posted, 'short')}, ${clock(role.posted)}`)], ['Apply on', p && siteName(p.host)]),
     role === linked ? h('p', { className: 'status' }, `This link isn\u2019t in your Discord alerts yet. It goes to ${new URL(role.url).host}. Only add it if you opened it from Discord.`) : '',
     p && p.closed && h('p', { className: 'status error' }, 'This posting looks closed.') || '',
     !p ? h('p', { className: 'desc meta' }, 'Loading the posting\u2026') : p.description ? prose(p.description) : p.closed ? '' : noText(p.why));
@@ -292,7 +292,7 @@ function showJob(box, job) {
     h('div', { className: 'acts' }, acts),
     job.closed ? h('p', { className: 'status error' }, 'This posting looks closed.') : '',
     job.message || s === 'submitted' ? h('p', { className: 'status ' + s }, job.message || `Applied ${job.applied ? ago(job.applied) : ''}`) : '',
-    job.fields.length && s !== 'submitted' ? '' : facts(['Location', (job.locations || []).join(' / ')], ['Apply on', siteName(job.host)]),
+    job.fields.length && s !== 'submitted' ? '' : facts(['Location', (job.locations || []).join(' / ')], ['Salary', job.pay || (job.looked_up ? 'N/A' : '\u2026')], ['Apply on', siteName(job.host)]),
     ...(job.fields.length && s !== 'submitted' ? sheet(job).filter(Boolean)
       : [job.description ? prose(job.description) : job.closed ? '' : job.looked_up ? noText(job.why) : h('p', { className: 'desc meta' }, 'Loading the posting\u2026')]));
 }

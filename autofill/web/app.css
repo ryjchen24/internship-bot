@@ -50,8 +50,8 @@ main { flex: 1; min-height: 0; }
 .row[aria-current] :is(.lo, .end) { color: #b5b5b5; }
 .row[aria-current] .tag { color: #fff; }
 
-.detail { overflow-y: auto; padding: 44px clamp(24px, 5vw, 76px) 80px; }
-.detail > * { max-width: 760px; }
+.detail { container-type: inline-size; overflow-y: auto; padding: 44px clamp(24px, 5vw, 76px) 80px; }
+.detail > .group { max-width: 760px; }
 .head p { font-size: 17px; font-weight: 700; margin-bottom: 6px; }
 .head h2, .page h2 { font-size: clamp(28px, 2.9vw, 40px); line-height: 1.08; font-weight: 700; letter-spacing: -.035em; text-wrap: balance; }
 .acts { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin: 26px 0 0; }
@@ -61,15 +61,20 @@ main { flex: 1; min-height: 0; }
 .btn.main:hover { background: #3a3a3a; }
 .btn:disabled { opacity: .45; cursor: default; }
 .link { border: 0; background: none; font: inherit; padding: 0; cursor: pointer; }
-.facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 16px 28px; margin-top: 30px; padding: 16px 0; border-block: 1px solid var(--line); }
-.facts dt { color: var(--grey); font-size: 13px; }
-.facts dd { font-weight: 500; overflow-wrap: anywhere; }
+/* Always one line: the text scales with the pane, and a long location, then the site name, is cut short first (hover shows it all). */
+.facts { display: flex; gap: clamp(8px, 2.2cqi, 28px); margin-top: 26px; padding: 16px 0; border-block: 1px solid var(--line); font-size: clamp(10px, 2.1cqi, 19.5px); line-height: 1.45; white-space: nowrap; }
+.facts div { flex: 0 1 auto; }
+.facts div:first-child { flex-shrink: 1000000; min-width: 5em; }
+.facts div:last-child:not(:first-child) { flex-shrink: 10000; min-width: 5em; }
+.facts :is(dt, dd) { overflow: hidden; text-overflow: ellipsis; }
+.facts dt { color: var(--grey); font-size: .8em; }
+.facts dd { font-weight: 500; }
 .status { margin-top: 26px; padding: 14px 18px; border-radius: 6px; background: var(--wash); font-weight: 500; position: relative; overflow: hidden; }
 .status.needs_you, .status.login, .status.error { color: var(--red); }
 .status.filling::after, .status.queued::after { content: ""; position: absolute; left: 0; bottom: 0; height: 2px; width: 30%; background: var(--ink); animation: run 1.5s ease-in-out infinite; }
 @keyframes run { from { transform: translateX(-100%); } to { transform: translateX(340%); } }
 .meta, .sub { color: var(--grey); }
-.desc { margin-top: 30px; font-size: 16px; line-height: 1.62; max-width: 68ch; overflow-wrap: anywhere; }
+.desc { margin-top: 30px; font-size: 16px; line-height: 1.62; max-width: 900px; overflow-wrap: anywhere; }
 .desc p, .desc ul { margin: 0 0 14px; }
 .desc h4 { font-size: 18px; letter-spacing: -.015em; line-height: 1.3; margin: 32px 0 8px; }
 .desc ul { padding-left: 18px; }
@@ -148,3 +153,5 @@ input[type=checkbox] { accent-color: var(--ink); width: 15px; height: 15px; vert
   .set { grid-template-columns: minmax(0, 1fr); }
 }
 @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
+/* A phone can't fit five on a line without cutting off the pay and dates. */
+@media (max-width: 520px) { .facts { flex-wrap: wrap; gap: 10px 20px; font-size: 13px; } }

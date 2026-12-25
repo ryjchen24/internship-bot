@@ -177,7 +177,7 @@ class Boards(unittest.TestCase):
         self.assertEqual(postings.company_from(url), "Skyband Systems")
         with mock.patch.object(postings, "_json", return_value={"jobs": [{"id": uid, "title": "T"}]}) as api:
             self.assertEqual(postings.details(url)["title"], "T")
-        self.assertTrue(api.call_args[0][0].endswith("/Skyband%20Systems"))
+        self.assertTrue(api.call_args[0][0].endswith("/Skyband%20Systems?includeCompensation=true"))
         page = {"posting": {"title": "P", "locationName": "SF", "secondaryLocationNames": ["NYC"], "descriptionHtml": "<p>Hi</p>"}}
         with mock.patch.object(postings, "_json", return_value=None), mock.patch.object(sources, "ashby_page", return_value=page):
             self.assertEqual(postings.details(url), {"title": "P", "locations": ["SF", "NYC"], "description": "Hi"})

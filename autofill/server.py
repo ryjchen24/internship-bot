@@ -17,7 +17,7 @@ from yarl import URL
 
 import sources
 
-from . import alerts, answers, config, llm, own_chrome, postings, profile as profile_mod, reader
+from . import alerts, answers, config, llm, own_chrome, pay, postings, profile as profile_mod, reader
 from .engine import Engine, Stop
 from .store import Store, job_id
 
@@ -177,7 +177,7 @@ async def state(request):
 async def get_job(request):
     job = job_or_404(request)
     return web.json_response(summary(job) | {
-        "description": job.get("description", ""), "closed": job.get("closed", False), "looked_up": job.get("looked_up", False), "why": job.get("why", ""),
+        "description": job.get("description", ""), "pay": pay.find(job.get("description", "")), "closed": job.get("closed", False), "looked_up": job.get("looked_up", False), "why": job.get("why", ""),
         "fields": job.get("fields") or [], "cost": job.get("cost") or 0,
         "tab_open": request.app[ENGINE].tab_open(job["id"])})
 
@@ -348,7 +348,7 @@ async def preview(request):
     if urlparse(url).scheme not in ("http", "https"):
         raise web.HTTPBadRequest(text="That link isn't a web address")
     d = await read_posting(request.app, job_id(url), url, request.query.get("c", "")[:200], request.query.get("t", "")[:300])
-    return web.json_response({k: d[k] for k in ("url", "host", "description", "closed", "why")})
+    return web.json_response({k: d[k] for k in ("url", "host", "description", "closed", "why")} | {"pay": pay.find(d["description"])})
 
 
 async def add(request):
