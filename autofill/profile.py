@@ -1,6 +1,8 @@
 """Your details, resume text, and remembered answers."""
 
+import datetime
 import json
+import re
 
 from . import config, policy
 
@@ -41,6 +43,7 @@ FIELDS = [
     ("needs_sponsorship", "Need visa sponsorship now or in the future?", "Work eligibility", YES_NO),
     ("citizenship", "Citizenship / visa status", "Work eligibility", None),
     ("over_18", "18 or older?", "Work eligibility", YES_NO),
+    ("birth_date", "Date of birth (MM/DD/YYYY), if you want it filled when asked", "Work eligibility", None),
     ("us_person", "US person for export rules? (citizen, green card holder, refugee or asylee)", "Work eligibility", YES_NO),
     ("restricted_country", "Citizen or resident of Cuba, Iran, North Korea or Syria?", "Work eligibility", YES_NO),
     ("clearance", "Security clearance you hold now", "Work eligibility",
@@ -70,6 +73,8 @@ FIELDS = [
     ("pay", "Desired hourly pay (e.g. 45)", "Preferences", None),
     ("offers", "Any outstanding offers or deadlines?", "Preferences", YES_NO),
     ("office_choices", "Preferred locations, best first", "Preferences", None),
+    ("skills", "How good you are at technical skills (e.g. Advanced in everything)", "Preferences", None),
+    ("skills_working", "Skills you'd call working proficiency instead (e.g. Kubernetes, AWS)", "Preferences", None),
     ("languages", "Languages you speak, and how well", "Preferences", None),
     ("talent_community", "Join a company's talent community when asked?", "Preferences", YES_NO),
     ("heard_from", "\"How did you hear about us?\"", "Preferences", None),
@@ -98,6 +103,9 @@ DEFAULTS = {
     "cover_letter": "when_offered",  # when_offered | when_required | never
     "accept_terms": False,   # tick privacy/terms/certify boxes for me
     "sign_name": False,      # type my name where a form wants a signature
+    "sign_in": True,         # sign in and make accounts for me
+    "use_google": True,      # "Continue with Google", when a site has it
+    "read_codes": True,      # get the confirmation email out of my Gmail
 }
 
 
@@ -113,7 +121,7 @@ def load() -> dict:
 def save(updates: dict) -> dict:
     data = load()
     for k, v in updates.items():
-        if k in ("accept_terms", "sign_name"):
+        if isinstance(DEFAULTS.get(k), bool):
             data[k] = bool(v)
         elif k in KEYS or k in DEFAULTS:
             data[k] = str(v).strip()
@@ -153,6 +161,43 @@ def resume_text() -> str:
         return ""
 
 
+CITIZEN = re.compile(r"\b(u\.?s\.?a?|united states|american)\b.*\b(citizen|national)|citizen of the (u\.?s|united states)|^\W*(u\.?s\.?|american) ?citizen", re.I)
+RESIDENT = re.compile(r"green card|permanent resident|refugee|asylee", re.I)
+VISA = re.compile(r"\b(f-?1|j-?1|h-?1b|h-?4|visa|opt|cpt)\b", re.I)
+
+
+def infer(p: dict) -> dict:
+    """Blanks that follow from the rest of your profile: a sophomore is enrolled,
+    has finished high school, and holds no clearance. Only for blanks, and only
+    from something you did say. Voluntary questions, convictions and the like
+    are never worked out."""
+    out, today = {}, datetime.date.today()
+    status = p.get("citizenship") or ""
+    citizen = bool(CITIZEN.search(status)) and not re.search(r"\bnot\b|\bnon", status, re.I)
+    done = policy.month_year(p.get("graduation") or "")
+    student = bool(re.search(r"fresh|sophomore|junior|senior|(first|second|third|fourth|1st|2nd|3rd|4th)[ -]year", p.get("class_year") or "", re.I)
+                   or done and (done[1], done[0]) > (today.year, today.month))
+    if student:
+        out["enrolled"] = "Yes"
+        # Internships this year's applicants do end by next September.
+        ends = today.year + (today.month >= 9)
+        if done:
+            out["returning"] = "Yes" if (done[1], done[0]) > (ends, 9) else "No"
+        elif not re.search(r"senior|fourth|4th", p.get("class_year") or "", re.I):
+            out["returning"] = "Yes"
+        if re.search(r"bachelor|\bb\.?[as]\b|undergrad", f"{p.get('degree')} {p.get('education_level')}", re.I):
+            out["education_done"] = "High school diploma or GED"
+        out |= {"clearance": "None", "government": "No", "onsite": "Yes", "travel": "Yes", "transport": "Yes", "full_time": "Yes",
+                "terms": f"Summer {ends}"}
+    if citizen or RESIDENT.search(status) and not re.search(r"\bnot\b|pending|applied", status, re.I):
+        out |= {"us_person": "Yes"}
+        if citizen:
+            out |= {"clearance_eligible": "Yes", "restricted_country": "No"}
+    elif VISA.search(status):
+        out |= {"us_person": "No", "clearance_eligible": "No"}
+    return {k: v for k, v in out.items() if not p.get(k)}
+
+
 def missing_basics(p: dict) -> list[str]:
     need = [("first_name", "first name"), ("last_name", "last name"), ("email", "email"), ("phone", "phone")]
     out = [label for k, label in need if not p.get(k)]
@@ -168,4 +213,4 @@ def facts(p: dict) -> dict:
     for k in ("education_start", "graduation"):  # "9 2025" is easy to misread
         if when := policy.month_year(p.get(k) or ""):
             p[k] = f"{policy.MONTHS[when[0] - 1].title()} {when[1]}"
-    return {labels[k]: p[k] for k in KEYS if p.get(k)}
+    return {labels[k]: p[k] for k in KEYS if p.get(k) and k != "birth_date"}  # filled in code, so the model never sees it

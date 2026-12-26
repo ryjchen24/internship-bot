@@ -297,7 +297,7 @@ function showJob(box, job) {
       : [job.description ? prose(job.description) : job.closed ? '' : job.looked_up ? noText(job.why) : h('p', { className: 'desc meta' }, 'Loading the posting\u2026')]));
 }
 
-const CHECK = { drafted: 'Drafted for you, so read it before sending', inferred: 'Worked out from your resume', eligibility: 'Work eligibility, so make sure it\u2019s right',
+const CHECK = { assumed: 'A best guess from who you are, so make sure it\u2019s right', drafted: 'Drafted for you, so read it before sending', inferred: 'Worked out from your resume', eligibility: 'Work eligibility, so make sure it\u2019s right',
   prefilled: 'The site filled this in by itself, sometimes wrongly', terms: 'Accepted because you turned that on in Profile' };
 function sheet(job) {
   const need = [], check = [], fine = [], blank = [];
@@ -390,8 +390,8 @@ async function drawProfile() {
   const inputs = {}, groups = [...new Set(p.fields.map(f => f.group))], at = ($('.page') || {}).scrollTop || 0;
   const one = f => {
     const v = p.values[f.key] || '';
-    inputs[f.key] = f.choices ? h('select', {}, f.choices.map(c => h('option', { value: c, selected: c === v }, c || 'Leave for me')))
-      : h('input', { type: 'text', value: v, placeholder: f.group === 'Voluntary questions' ? 'Leave for me' : '' });
+    inputs[f.key] = f.choices ? h('select', {}, f.choices.map(c => h('option', { value: c, selected: c === v }, c || (p.worked_out[f.key] ? `Worked out: ${p.worked_out[f.key]}` : 'Leave for me'))))
+      : h('input', { type: 'text', value: v, placeholder: p.worked_out[f.key] ? `Worked out: ${p.worked_out[f.key]}` : f.group === 'Voluntary questions' ? 'Leave for me' : '' });
     return h('label', {}, f.label, inputs[f.key]);
   };
   inputs.about = h('textarea', { rows: 5, value: p.values.about });
@@ -399,12 +399,14 @@ async function drawProfile() {
     .map(([v, t]) => h('option', { value: v, selected: p.values.cover_letter === v }, t)));
   const terms = h('input', { type: 'checkbox', checked: p.values.accept_terms });
   const sign = h('input', { type: 'checkbox', checked: p.values.sign_name });
-  const save = () => api('/api/profile', Object.fromEntries([...Object.entries(inputs).map(([k, el]) => [k, el.value]), ['accept_terms', terms.checked], ['sign_name', sign.checked]]));
+  const tick3 = Object.fromEntries(['sign_in', 'use_google', 'read_codes'].map(k => [k, h('input', { type: 'checkbox', checked: p.values[k] })]));
+  const usual = h('input', { type: 'password', autocomplete: 'off', placeholder: p.shared_password ? 'Saved. Type here to change it' : '' });
+  const save = () => api('/api/profile', Object.fromEntries([...Object.entries(inputs).map(([k, el]) => [k, el.value]), ['accept_terms', terms.checked], ['sign_name', sign.checked], ...Object.entries(tick3).map(([k, el]) => [k, el.checked])]));
   const WHY = {
     'Voluntary questions': 'Used only when a form asks. Write "Decline to answer" to always decline.',
     'Background': 'Asked on most Workday forms. Answer once and they\u2019re filled from then on.',
     'Preferences': 'For "How did you hear about us?", it picks the company\u2019s careers page, or else a job board, \u201cOther\u201d or LinkedIn. Never a referral, school, club or event.' };
-  const left = g => p.fields.filter(f => f.group === g && !p.values[f.key]).length;
+  const left = g => p.fields.filter(f => f.group === g && !p.values[f.key] && !p.worked_out[f.key]).length;
   const why = g => [WHY[g], left(g) && `${left(g)} blank, so ${left(g) === 1 ? 'that one is' : 'those are'} left for you on each form.`].filter(Boolean).join(' ');
   const file = h('input', { type: 'file', accept: '.pdf,.doc,.docx', hidden: true, onchange: attempt(async () => {
     const f = new FormData(); f.append('file', file.files[0]);
@@ -440,7 +442,17 @@ async function drawProfile() {
       h('label', { className: 'tick' }, terms, h('span', {}, 'Accept privacy, terms and "I certify" statements for me. Off means those are left for you to read. You are still the one who submits.')),
       h('label', { className: 'tick' }, sign, h('span', {}, 'Type my name where a form asks for a signature.')))),
     browser,
-    set('Sign-ins', 'Greenhouse, Ashby and Lever need no account. Each company\u2019s Workday has its own: sign in once, let Chrome save the password, and it stays signed in.',
+    set('Sign-ins', 'When a site wants an account, the app signs in or makes one with a new random password. Passwords are kept in your Mac\u2019s Keychain.', h('div', { className: 'stack' },
+      h('label', { className: 'tick' }, tick3.sign_in, h('span', {}, 'Sign in and make accounts for me. This accepts the site\u2019s terms.')),
+      h('label', { className: 'tick' }, tick3.use_google, h('span', {}, 'Use \u201cContinue with Google\u201d when a site has it. Only your name and email are shared.')),
+      h('label', { className: 'tick' }, tick3.read_codes, h('span', {}, 'When a new account has to be confirmed, find that one email in my Gmail and use its code or link.')),
+      h('label', {}, 'A password you already use on job sites, tried once where you have an account (optional)', usual),
+      h('div', { className: 'acts' }, btn('Save password', async () => {
+        if (!usual.value) throw new Error('Type the password first');
+        await save(); await api('/api/password', { password: usual.value }); toast('Saved in your Keychain'); drawProfile();
+      }), p.shared_password && btn('Remove password', async () => { await save(); await api('/api/password', { password: '' }); drawProfile(); }))),
+      p.accounts.filter(a => a.how !== 'trying').map(a => h('div', { className: 'mem' }, h('div', {}, h('span', {}, a.site), h('div', {}, `${a.company}, ${{ google: 'with Google', chrome: 'password saved in Chrome', saved: 'your password', made: 'account made for you' }[a.how]}`)),
+        ['made', 'saved'].includes(a.how) && h('button', { className: 'link', onclick: attempt(async () => { await api('/api/account/copy', { site: a.site }); toast('Password copied'); }) }, 'Copy password'))),
       !p.chrome.on && h('div', { className: 'acts' }, btn('Open the autofill browser', () => api('/api/browser', {})))),
     p.answers.length ? set('Remembered answers', 'Reused whenever a form asks the same question.', p.answers.map(a => h('div', { className: 'mem' }, h('div', {}, h('span', {}, a.label), h('div', {}, a.answer)),
       h('button', { className: 'link', onclick: attempt(async () => { await api('/api/forget', { question: a.question }); drawProfile(); }) }, 'Forget')))) : '',

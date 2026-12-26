@@ -54,6 +54,25 @@ class ServerTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((await connect({"token": ""})).status, 200)
         self.assertIsNone(own_chrome.load())
 
+    async def test_passwords_never_reach_the_page(self):
+        post = lambda path, body, headers=W: self.client.post(path, headers=headers, json=body)  # noqa: E731
+        self.assertEqual((await post("/api/password", {"password": "my-usual-1"}, H)).status, 403, "other sites can't set it")
+        self.assertEqual((await post("/api/password", {"password": "my-usual-1"})).status, 200)
+        self.assertEqual((await post("/api/password", {"password": "caf\u00e9"})).status, 400)
+        self.app[server.STORE].keep_account("jobs.acme.com", "Acme", "t@example.com", "made")
+        server.vault.save("jobs.acme.com", "made-for-acme")
+        page = await (await self.client.get("/api/profile", headers=H)).text()
+        self.assertTrue(json.loads(page)["shared_password"])
+        for word in ("my-usual-1", "made-for-acme"):
+            self.assertNotIn(word, page)
+        with mock.patch.object(server.subprocess, "run") as run:
+            reply = await post("/api/account/copy", {"site": "jobs.acme.com"})
+            self.assertEqual((reply.status, run.call_args.kwargs["input"]), (200, "made-for-acme"))
+            self.assertNotIn("made-for-acme", await reply.text())
+            self.assertEqual((await post("/api/account/copy", {"site": server.vault.SHARED})).status, 404, "only listed accounts")
+        self.assertEqual((await post("/api/password", {"password": ""})).status, 200)
+        self.assertEqual(server.vault.load(server.vault.SHARED), "")
+
     async def test_postings_are_read_once_and_kept(self):
         ask = lambda u, **h: self.client.get("/api/preview", params={"u": u, "c": "Acme", "t": "SWE Intern"}, headers=H | h)  # noqa: E731
         self.assertEqual((await ask("https://a.com/1", **{"Sec-Fetch-Site": "cross-site"})).status, 403, "other sites can't have pages read")

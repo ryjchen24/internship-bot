@@ -26,6 +26,8 @@ def connect() -> sqlite3.Connection:
             question TEXT PRIMARY KEY, label TEXT, answer TEXT, updated REAL);
         CREATE TABLE IF NOT EXISTS postings(
             id TEXT PRIMARY KEY, data TEXT, tries INTEGER, at REAL);
+        CREATE TABLE IF NOT EXISTS accounts(
+            site TEXT PRIMARY KEY, company TEXT, email TEXT, how TEXT, at REAL);
     """)
     config.DB_FILE.chmod(0o600)
     return db
@@ -110,3 +112,14 @@ class Store:
     def answers(self) -> dict[str, dict]:
         return {r["question"]: dict(r) for r in
                 self.db.execute("SELECT * FROM answers ORDER BY updated DESC")}
+
+    def keep_account(self, site: str, company: str, email: str, how: str) -> None:
+        """Where you have an account and how to get in. Never the password,
+        which is in the Keychain. how: made | google | chrome | saved | trying."""
+        self.db.execute("INSERT OR REPLACE INTO accounts VALUES(?,?,?,?,?)", (site, company, email, how, time.time()))
+
+    def drop_account(self, site: str) -> None:
+        self.db.execute("DELETE FROM accounts WHERE site=?", (site,))
+
+    def accounts(self) -> list[dict]:
+        return [dict(r) for r in self.db.execute("SELECT * FROM accounts ORDER BY at DESC")]

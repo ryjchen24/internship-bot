@@ -61,6 +61,11 @@ def describe(profile: str) -> str:
     return f"{name} ({email})" if email else name
 
 
+def email(profile: str) -> str:
+    """The Google account that Chrome profile is signed in to."""
+    return ((_profiles().get("info_cache") or {}).get(profile) or {}).get("user_name") or ""
+
+
 def connection(settings: dict) -> dict:
     """Arguments for connect_over_cdp."""
     return {

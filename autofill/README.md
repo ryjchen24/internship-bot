@@ -91,10 +91,26 @@ and Continue for you. It stops when a required question needs you, at a page tha
 send the application, and at the final summary. If it stops partway, fix what it names
 and press **Keep filling**.
 
-**Workday:** each company has a separate Workday account. The first time, sign in
-or create the account in the tab that opens, let Chrome save the password, and
-filling carries on by itself. It stops at the Review page. Your resume is attached
-once: Workday carries over the one it reads at the start, so no second copy is added.
+**Sign-ins:** when a site wants an account, it gets in by itself. It tries, once each: the
+password it made for that site before, one Chrome has filled in, "Continue with Google",
+then a new account with its own random password. If the site emails a code or link to
+confirm the account, it searches your Gmail for that one message and uses it. Passwords
+are kept in your Mac's Keychain (search for "Internship autofill"). Switch any of this off
+under **Sign-ins** in Profile.
+
+It asks you only for a robot check, a code sent to your phone, Google asking for your
+password, or an account you made yourself whose password it doesn't have. Do that one
+thing in the open tab and filling carries on by itself.
+
+**Workday:** each company has a separate account, handled as above. It stops at the Review
+page. Your resume is attached once: Workday carries over the one it reads at the start, so
+no second copy is added.
+
+**Questions your profile doesn't cover** are worked out. Some follow from your details (a
+sophomore is enrolled and holds no clearance). The rest are answered from who you are and
+what your resume shows, never making you sound better than it does. Guesses are listed
+under **Check these** with the reason. If a site refuses an answer, it's reworded and tried
+again.
 
 **"How did you hear about us?"** is answered with the company's careers page, or else a
 job board, "Other", LinkedIn, or any other neutral choice. It never picks a referral,
@@ -115,12 +131,14 @@ degree you've *finished* use the separate answer below it.
 
 ## What it leaves for you
 
-- Anything not covered by your profile, resume or remembered answers
+- Facts nobody could work out, such as a test score or an ID number
+- Your date of birth, unless you add it in Profile
 - Social security numbers, bank details, passwords and similar: always
 - "I certify" and terms boxes, unless you turn that on in Profile
-- Salary, criminal history, drug tests, and similar questions,
-  until you answer them once under **Background**, **Preferences** or **Work
-  eligibility** in Profile
+- Salary, criminal history, drug tests, and similar questions, until you answer
+  them once under **Background** or **Preferences** in Profile
+- Race, gender, disability and veteran status, unless set in Profile. If one is
+  required, it picks "decline to answer"
 - Statements that you didn't use AI, and signatures unless you turn those on
 - Any answer that would claim a citizenship or visa status you haven't entered
 - Cover letters and essays when the company says not to use AI

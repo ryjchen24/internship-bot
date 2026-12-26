@@ -11,8 +11,10 @@ def _rx(p):
 
 
 # Never filled, even if asked nicely.
-BLOCKED = _rx(r"\bssn\b|social security|national id|date of birth|\bdob\b|birth ?date|birthday|passport|"
+BLOCKED = _rx(r"\bssn\b|social security|national id|passport|"
               r"driver.?s? licen|bank account|routing number|credit card|\bpassword\b|mother.?s maiden")
+# Filled only from the date you put in Profile, never worked out.
+BIRTH = _rx(r"date of birth|\bdob\b|birth ?date|birthday|\bbirth (month|day|year)\b|(month|day|year)( and (day|month|year))? of (your )?birth|\bborn\b")
 # Marketing / talent-pool opt-ins: optional, left unticked.
 OPT_IN = _rx(r"text messages?|\bsms\b|whatsapp|marketing|newsletter|talent (community|pool|network)|"
              r"(contact|notify|email) me (about|when|with)|future (job |career )?(opportunit|opening|role|position)")
@@ -95,7 +97,7 @@ ESSENTIAL = _rx(r"\bable to perform\b.{0,60}\b(functions?|duties|job)\b|perform 
 SOURCE = _rx(r"^(?!if\b).*\b((how|where) (did|have) you (\w+ )?(hear|heard)\b|"
              r"(how|where) (did|have|were) you (\w+ )?(learn|learned|find out|found out|become aware|made aware|come across|discover|discovered)\b(?! (to|how)\b)|"
              r"(how|where) (did|have) you (\w+ )?(find|found|see|seen)\b.{0,60}\b(us|job|role|position|opportunit\w*|posting|opening|vacancy|internship|program|listing|ad)\b)|"
-             r"^hear about (us|this)|^((application|recruiting|recruitment|referral|candidate|job) )?source$")
+             r"^hear about (us|this)|^((application|recruiting|recruitment|referral|candidate|job) )?source( of (candidate|application|applicant))?$")
 # "If other, please specify", right after that question or naming it.
 SOURCE_MORE = _rx(r"^\W*(if\b.{0,40}\bother\b|please (specify|elaborate)|other\b.{0,20}\bspecify)")
 # The company's own site first, then a job board, "Other", LinkedIn, or any neutral choice.
@@ -166,9 +168,11 @@ def classify(field: dict) -> tuple[str, str | None]:
         return ("resume", None) if RESUME.search(f"{label} {field.get('name', '')}") else ("file", None)
     if BLOCKED.search(label):
         return "blocked", None
+    if BIRTH.search(label):
+        return "birth", None
     if field["kind"] == "checkbox" and DECLINE.search(label):
         return "opt_in", None  # "I decline to answer these": your call
-    if SOURCE.search(label):
+    if SOURCE.search(label) and not (field.get("options") and all(AGREE.search(o) or REFUSE.search(o) for o in field["options"])):
         return "source", None
     if field["kind"] == "text" and TODAY.search(label):
         return "today", None
@@ -318,6 +322,26 @@ def college_date(field: dict, part: str) -> tuple[str, str] | None:
     return source, "month" if month and not year else "year" if year and not month else "both"
 
 
+def birth_part(date: str, field: dict) -> str | None:
+    """Your date of birth (YYYY-MM-DD in Profile) the way this box takes it."""
+    m = re.fullmatch(r"\s*(\d{4})-(\d\d?)-(\d\d?)\s*", date) or None
+    if m:
+        year, month, day = map(int, m.groups())
+    elif m := re.fullmatch(r"\s*(\d\d?)/(\d\d?)/(\d{4})\s*", date):
+        month, day, year = map(int, m.groups())
+    else:
+        return None
+    if not (1 <= month <= 12 and 1 <= day <= 31):
+        return None
+    asked, options = field["label"].split("\u2014")[-1].strip(), field.get("options") or []
+    if re.fullmatch(r"(birth )?(month|mm)", asked, re.I):
+        return pick_month(month, options) if options else f"{month:02}"
+    for name, n in (("day|dd", day), ("year|yyyy", year)):
+        if re.fullmatch(rf"(birth )?({name})", asked, re.I):
+            return next((o for o in options if re.fullmatch(rf"0*{n}", o.strip())), None) if options else f"{n:02}"
+    return None if options else f"{year}-{month:02}-{day:02}" if field.get("inputType") == "date" else f"{month:02}/{day:02}/{year}"
+
+
 def pick_month(month: int, options: list[str]) -> str | None:
     """September, Sep, 9, 09 or "09 - September", whichever the list uses."""
     name = MONTHS[month - 1]
@@ -347,6 +371,10 @@ def write_date(field: dict, when: tuple[int, int], ask: str) -> str | None:
 
 def _norm(s: str) -> str:
     return re.sub(r"[^a-z0-9+#%.]+", " ", s.lower()).strip()
+
+
+def same_text(a: str, b: str) -> bool:
+    return _norm(a) == _norm(b)
 
 
 STATES = dict(zip(

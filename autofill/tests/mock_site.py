@@ -3,6 +3,8 @@ wizard. Records every submission so tests can prove nothing was sent."""
 
 from aiohttp import web
 
+from autofill.tests import mock_accounts
+
 COMBO_JS = """
 <style>.opt{display:block}</style><script>
 function combo(id, options, async_) {
@@ -160,4 +162,5 @@ def make_app():
     for n in (1, 2, 3):
         app.router.add_get(f"/paged{n}", html(paged(n)))
     app.router.add_post("/submit", submit)
+    mock_accounts.add_routes(app)
     return app

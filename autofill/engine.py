@@ -8,11 +8,12 @@ import logging
 import re
 import subprocess
 import time
+from urllib.parse import urlparse
 
 import requests
 from playwright.async_api import Browser, Error as PWError, Page, async_playwright
 
-from . import answers, config, filler, letter, own_chrome, policy, postings, profile as profile_mod
+from . import accounts, answers, config, filler, letter, own_chrome, policy, postings, profile as profile_mod
 from .store import Store
 
 log = logging.getLogger("engine")
@@ -21,7 +22,8 @@ CLOSED = re.compile(r"no longer (available|accepting|open|active)|position has b
                     r"page (you.re looking for )?(doesn.t|does not) exist|job not found", re.I)
 NEXT_BUTTON = ('[data-automation-id="pageFooterNextButton"], [data-automation-id="bottom-navigation-next-button"], '
                '[data-automation-id="continueButton"]')
-WD_LOGIN = '[data-automation-id="signInSubmitButton"], [data-automation-id="createAccountSubmitButton"], input[type="password"]'
+WD_LOGIN = ('[data-automation-id="signInSubmitButton"], [data-automation-id="createAccountSubmitButton"], input[type="password"], '
+            '[data-automation-id="SignInWithEmailButton"], [data-automation-id="GoogleSignInButton"]')
 WD_STEP = '[data-automation-id="progressBarActiveStep"]'
 WD_ERROR = '[data-automation-id="errorBanner"], [data-automation-id="errorMessage"], [data-automation-id="inputAlert"]'
 SUBMITTED = re.compile(r"(application|submission) (has been |was |is )?(successfully )?(submitted|received)|successfully (submitted|applied)|"
@@ -38,6 +40,13 @@ NEXT = re.compile(r"^\W*(next|next (step|page|section)|continue|continue to (the
 # ...unless the page says that pressing it sends the application.
 NEXT_SENDS = re.compile(r"\b(click|press|select|choos|hit|continu|proceed)\w*\b[^.?!\n]{0,80}\b(submit(s|ting)?|send(s|ing)?)\b[^.?!\n]{0,40}\bapplication", re.I)
 LOGIN_WAIT = 30 * 60  # seconds
+MAX_PAGES = 30
+FIXES = 2  # tries at putting right what a site won't accept, before asking you
+APPLY = re.compile(r"^\W*((start|begin|continue) (your |my |an )?application|(i.m interested|apply)( now| here| online| today| manually)?( (for|to) (this|the) (job|position|role|internship))?)\W*$", re.I)
+# Never pressed while looking for the form.
+NOT_A_WAY = re.compile(r"\b(submit|send|easy|quick|one.?click|1.?click|withdraw|delete|remove|share|refer|save|log ?out|sign ?out|linkedin|indeed|facebook|twitter|e-?mail|download|alerts?|privacy|cookies?|unsubscribe|pay)\b", re.I)
+# Sites where an Apply button may send your saved profile straight away.
+ONE_CLICK = re.compile(r"(linkedin|indeed|glassdoor|ziprecruiter|joinhandshake|wellfound|monster|dice|simplyhired)\.com$", re.I)
 RESUME_PARSE_MS = 3500  # many sites read the resume and pre-fill other boxes
 
 
@@ -77,6 +86,7 @@ class Engine:
         self.browser: Browser | None = None
         self.pw = None
         self.pages: dict[str, Page] = {}
+        self.side: set[Page] = set()  # sign-in popups and the like, which aren't anyone's form
         self.tasks: dict[str, asyncio.Task] = {}
         self.locks: dict[str, asyncio.Lock] = {}
         self.slots = asyncio.Semaphore(2)
@@ -169,7 +179,7 @@ class Engine:
 
     def _spare_tabs(self) -> list[Page]:
         """Blank tabs that come with a new connection to your Chrome."""
-        used = list(self.pages.values())
+        used = [*self.pages.values(), *self.side]
         return [p for p in self.browser.contexts[0].pages if p.url == "about:blank" and p not in used]
 
     async def _drop_blank_tabs(self) -> None:
@@ -346,10 +356,18 @@ class Engine:
                     self.store.set(jid, fields=[], cost=0)
                     info = postings.parse(job["url"])
                     await page.goto(info["apply_url"], wait_until="domcontentloaded", timeout=45000)
-                if postings.parse(page.url)["ats"] == "workday" or await self._is_workday(page):
-                    await self._workday(jid, page)
-                else:
-                    await self._single(jid, page)
+                for attempt in range(3):
+                    try:
+                        if postings.parse(page.url)["ats"] == "workday" or await self._is_workday(page):
+                            await self._workday(jid, page)
+                        else:
+                            await self._single(jid, page)
+                        break
+                    except PWError as e:  # a page that moved or redrew at a bad moment
+                        if attempt == 2 or page.is_closed():
+                            raise
+                        log.warning("Carrying on after: %s", str(e).split("\n")[0][:200])
+                        await asyncio.sleep(3)
             except Stop as s:
                 self.store.set(jid, status=s.status, message=s.message)
                 if s.status in ("needs_you", "ready"):
@@ -397,12 +415,16 @@ class Engine:
 
     # ------------------------------------------------------- one page of form
 
-    async def _fill_page(self, jid: str, page: Page, section: str = "") -> list[dict]:
-        """Answer everything on the current page. Returns its field records."""
+    async def _fill_page(self, jid: str, page: Page, section: str = "", problem: str = "") -> list[dict]:
+        """Answer everything on the current page. Returns its field records.
+        `problem` is what the site said when it refused the page."""
         await filler.guard(page, True)
         job = self.store.get(jid)
         saved = job.get("edits") or {}
+        job["applied_before"] = [j["title"] for j in self.store.list() if j["status"] == "submitted" and j["id"] != jid
+                                 and j["company"].strip().lower() == job["company"].strip().lower()]
         old = [f for f in job.get("fields") or [] if f.get("section", "") != section]
+        before = {f["uid"]: f for f in job.get("fields") or [] if f["state"] == "filled"}
         records: dict[str, dict] = {}
         boxes: set[str] | None = None  # upload boxes seen when the resume went in
 
@@ -427,6 +449,9 @@ class Engine:
                 break
             self.store.set(jid, message=f"Reading {len(fresh)} questions")
             for f in fresh:
+                if problem and f["value"] and (f["error"] or len(f["label"]) > 2 and f["label"].lower() in problem.lower()):
+                    f["rejected"], f["problem"], f["value"] = f["value"], f["error"] or problem[:300], ""
+            for f in fresh:
                 if f["kind"] in ("combobox", "listbox") and not f["value"]:
                     f["options"] = await filler.read_options(page, f)
             await filler.extract(page)
@@ -436,20 +461,45 @@ class Engine:
                 d = decided[f["uid"]]
                 rec = f | {"answer": d["values"], "basis": d["basis"], "note": d["note"], "state": "blank"}
                 if d["values"] and d["basis"] == "prefilled":
-                    rec["state"] = "filled"
+                    rec["state"], was = "filled", before.get(f["uid"])
+                    if was and policy.same_text(f["value"], "; ".join(was["answer"])):  # it was us, on an earlier pass
+                        rec |= {k: was[k] for k in ("answer", "basis", "note")}
                 elif d["values"]:
                     ok, note = await self._put(jid, page, rec, d["values"])
                     rec["state"], rec["note"] = ("filled", d["note"]) if ok else ("failed", note)
                 records[f["uid"]] = rec
+        await self._second_try(jid, page, job, [r for r in records.values() if r["uid"] not in saved])
         out = []
         for rec in records.values():
             rec["section"] = section
+            rec.pop("seen", None)
             rec["options"] = rec.get("options", [])[:300]
             if rec["kind"] == "file" and rec["state"] == "blank" and not rec["required"]:
                 continue
             out.append(rec)
         self.store.set(jid, fields=old + out)
         return out
+
+    async def _second_try(self, jid: str, page: Page, job: dict, records: list[dict]) -> None:
+        """Think harder about required questions that are still open, with the
+        choices the list really has and what went wrong."""
+        for _ in range(2):
+            left = [r for r in records if r["required"] and r["state"] != "filled" and answers.may_retry(r)]
+            if not left:
+                return
+            self.store.set(jid, message=f"Working out {len(left)} harder question{'s' if len(left) > 1 else ''}")
+            for r in left:  # a list may depend on an answer given since: schools, once there's a country
+                if r["kind"] in ("combobox", "listbox"):
+                    r["options"] = await filler.read_options(page, r) or r["options"]
+            found, cost = await answers.think(left, job, self.store.answers(), await self._body(page))
+            self.store.set(jid, cost=(self.store.get(jid).get("cost") or 0) + cost)
+            for r in left:
+                d = found.get(r["uid"])
+                if d and d["values"]:
+                    ok, note = await self._put(jid, page, r, d["values"])
+                    r |= {"answer": d["values"], "basis": d["basis"], "state": "filled" if ok else "failed", "note": d["note"] if ok else note}
+            if not found:
+                return
 
     async def _upload_resume(self, jid: str, page: Page, f: dict, workday: bool = False) -> dict:
         path = profile_mod.resume_path()
@@ -524,33 +574,219 @@ class Engine:
     # --------------------------------------------------- ordinary application
 
     async def _single(self, jid: str, page: Page) -> None:
-        fields = await self._wait_for_form(page)
-        if len(fields) < 3:
-            if CLOSED.search((await self._body(page))[:3000]):
-                raise Stop("error", "This posting looks closed")
-            href = await self._apply_link(page)
-            if href:
-                await page.goto(href, wait_until="domcontentloaded", timeout=45000)
-                if await self._is_workday(page):
-                    return await self._workday(jid, page)
-                fields = await self._wait_for_form(page)
-        if not fields:
-            raise Stop("needs_you", "Get to the application form in the open tab (sign in or press Apply), then press Keep filling")
-        for _ in range(15):
+        fields = await self._reach_form(jid, page)
+        if fields is None:
+            return await self._workday(jid, page)
+        fixes, problem = 0, ""
+        for _ in range(MAX_PAGES):
             if await self._is_workday(page):
                 return await self._workday(jid, page)
-            waiting = self._waiting(await self._fill_page(jid, page, await self._section(jid, page, fields)))
-            if await self._visible(page, 'input[type="password"]'):
-                raise Stop("needs_you", "This site wants an account. Sign in or create one in the open tab, then press Keep filling")
+            section = await self._section(jid, page, fields)
+            waiting = self._waiting(await self._fill_page(jid, page, section, problem))
+            if await self._visible(page, 'input[type="password"]') and not await accounts.set_password(page, self.store, self.store.get(jid), profile_mod.load()):
+                await self._wait_for_you(jid, page, "This page wants a password. Sign in or choose one in the open tab", 'input[type="password"]')
+                fields = await self._wait_for_form(page)
+                continue
             button = await self._next(page)
             if waiting:
                 raise Stop("needs_you", self._left(waiting) + (", then press Keep filling" if button else ""))
             if not button:
-                raise Stop("ready", "Filled in. Review it and submit")
-            fields = await self._press_next(jid, page, button, fields)
+                raise Stop("ready", self._done(jid, "Filled in. Review it and submit"))
+            moved = await self._press_next(jid, page, button, fields)
+            if moved is None:  # it didn't take something, so put that right
+                fixes += 1
+                if fixes > FIXES:
+                    raise Stop("needs_you", "The form didn't move on after Next. Fix anything it marks in the open tab, then press Keep filling")
+                problem = await self._complaint(page)
+                fields = await self._wait_for_form(page, 5)
+                continue
+            fields, fixes, problem = moved, 0, ""
+            if await self._sign_in(jid, page):
+                fields = await self._reach_form(jid, page)
+                if fields is None:
+                    return await self._workday(jid, page)
             if not fields:
-                raise Stop("ready", "Every page is filled. Check it in the open tab and submit")
+                raise Stop("ready", self._done(jid, "Every page is filled. Check it in the open tab and submit"))
         raise Stop("needs_you", "More pages than expected. Continue in the open tab")
+
+    def _done(self, jid: str, text: str) -> str:
+        """The finished message, with how many answers were guesses."""
+        guesses = sum(f.get("basis") == "assumed" and f["state"] == "filled" for f in self.store.get(jid).get("fields") or [])
+        return f"{text}. {guesses} answer{'s are' if guesses > 1 else ' is'} a best guess, marked under Check these" if guesses else text
+
+    async def _complaint(self, page: Page) -> str:
+        """What the page says is wrong."""
+        parts = [f["error"] + " " + f["label"] for f in await filler.extract(page) if f["error"]]
+        parts += [(await accounts.look(page)).get("errors") or ""]
+        return " ".join(p for p in parts if p)[:1500] or "The form didn't accept this page"
+
+    async def _reach_form(self, jid: str, page: Page) -> list[dict] | None:
+        """Get from wherever the link lands to the form itself: past sign-ins and
+        Apply buttons. None means it turned out to be Workday."""
+        went_back, pressed, target = False, set(), self.store.get(jid)["url"]
+        for _ in range(10):
+            if await self._is_workday(page):
+                return None
+            if await self._sign_in(jid, page):
+                continue
+            fields = await self._wait_for_form(page)
+            log.info("Looking for the form: %s (%s), %d questions", page.url.split("?")[0], (await page.title())[:80], len(fields))
+            if len(fields) >= 3 or any(f["kind"] == "file" for f in fields):
+                return fields
+            if (await accounts.look(page)).kind:  # it was still loading when first checked
+                continue
+            if CLOSED.search((await self._body(page))[:3000]):
+                raise Stop("error", "This posting looks closed")
+            here = page.url.split("#")[0]
+            href = await self._apply_link(page)
+            if href and href not in pressed:
+                pressed.add(href)
+                await page.goto(href, wait_until="domcontentloaded", timeout=45000)
+                continue
+            if here not in pressed and await self._press_apply(page):
+                pressed.add(here)
+                continue
+            if await self._start_with_resume(jid, page, pressed):
+                continue
+            if fields:
+                return fields
+            if await self._find_way(jid, page, pressed):
+                continue
+            if not went_back and pressed:  # signing in may have dropped us on a home page
+                went_back = True
+                pressed.clear()
+                await page.goto(postings.parse(target)["apply_url"], wait_until="domcontentloaded", timeout=45000)
+                continue
+            break
+        log.info("No form found. On the page: %s", "; ".join(f"{c['name']} <{c['tag']}> {c['to']}" for c in await self._controls(page))[:1500])
+        log.info("Its file boxes: %s", await page.evaluate("() => [...document.querySelectorAll('input[type=file],form')].map(e => [e.tagName, e.name, e.id, e.accept || '', (e.getAttribute('action') || '').split('?')[0], (e.parentElement.className || '').slice(0, 60)].join(' ')).slice(0, 12)"))
+        raise Stop("needs_you", "Couldn't find the application form. Open it in the tab, then press Keep filling")
+
+    async def _start_with_resume(self, jid: str, page: Page, pressed: set) -> bool:
+        """A page that asks for your resume before showing the form, often from
+        a box hidden behind "From device". Filled directly, so no file window
+        opens on your Mac."""
+        for frame in filler.frames(page):
+            box, here = frame.locator("input[type=file]"), "resume " + frame.url.split("#")[0]
+            if here in pressed or await box.count() != 1:
+                continue
+            pressed.add(here)
+            self.store.set(jid, message="Starting with your resume")
+            await filler.guard(page, False)  # taking the file may send this small form, which isn't the application
+            before, body = page.url, await self._body(page)
+            path = profile_mod.resume_path()
+            await box.first.set_input_files({"name": path.name, "mimeType": filler.mime(path.name), "buffer": path.read_bytes()}, timeout=15000)
+            for tick in range(20):
+                await page.wait_for_timeout(500)
+                if page.url != before or len(await filler.extract(page)) >= 3:
+                    return True
+                if tick == 6 and (button := await self._named_button(page, re.compile(r"^\W*(continue|next|upload( resume)?)\W*$", re.I))):
+                    await button.click(timeout=4000)
+            return await self._body(page) != body
+        return False
+
+    async def _named_button(self, page: Page, pattern):
+        for button in await page.get_by_role("button", name=pattern).all():
+            if await button.is_visible() and await button.is_enabled():
+                return button
+        return None
+
+    async def _find_way(self, jid: str, page: Page, pressed: set) -> bool:
+        """An unfamiliar page with no form: work out which button or link leads
+        to it. Anything that could send, share or delete is never offered."""
+        if not page.url.startswith("https://") or ONE_CLICK.search(urlparse(page.url).hostname or ""):
+            return False
+        here = page.url.split("#")[0]
+        ways = [c for c in await self._controls(page) if not NOT_A_WAY.search(c["name"]) and f"{here} {c['name']}" not in pressed]
+        if not ways:
+            return False
+        pick = await answers.way_to_form(await page.title(), (await self._body(page))[:1500], ways, self.store.get(jid))
+        if pick is None:
+            return False
+        pressed.add(f"{here} {pick['name']}")
+        log.info("Trying %r", pick["name"])
+        await page.evaluate("() => { window.open = u => { if (u) location.href = u; return window; }; }")
+        await filler.guard(page, True)
+        control = page.locator(f'[data-af-go="{pick["i"]}"]')
+        await control.evaluate("e => e.removeAttribute('target')")
+        await control.click(timeout=6000)
+        await page.wait_for_timeout(3000)
+        return True
+
+    async def _controls(self, page: Page) -> list[dict]:
+        """The page's own visible buttons and links, tagged so they can be found again."""
+        return await page.evaluate("""() => {
+          const out = [], seen = new Set();
+          for (const e of document.querySelectorAll('a[href],button,input[type=submit],input[type=button],[role=button],[role=link],label[for]')) {
+            const r = e.getBoundingClientRect(), c = getComputedStyle(e);
+            if (r.width < 2 || r.height < 2 || c.visibility === 'hidden' || e.disabled || e.closest('header,nav,footer,[role=navigation],[class*="cookie" i],[id*="cookie" i],[id*="truste" i]')) continue;
+            const name = (e.innerText || e.value || e.getAttribute('aria-label') || e.title || '').replace(/\\s+/g, ' ').trim().slice(0, 90);
+            if (!name || seen.has(name)) continue;
+            seen.add(name); e.setAttribute('data-af-go', out.length);
+            out.push({ i: out.length, name, tag: e.tagName.toLowerCase(), to: (e.href || '').split('?')[0].slice(0, 120) });
+            if (out.length >= 60) break;
+          }
+          return out; }""")
+
+    async def _press_apply(self, page: Page) -> bool:
+        """Press a plain Apply button on a posting that has no form yet. Never on
+        sites where that could send your saved profile straight away."""
+        host = urlparse(page.url).hostname or ""
+        if ONE_CLICK.search(host) or not page.url.startswith("https://"):
+            return False
+        for button in await page.get_by_role("button", name=APPLY).all():
+            if await button.is_visible() and await button.is_enabled():
+                await page.evaluate("() => { window.open = u => { if (u) location.href = u; return window; }; }")  # stay in this tab
+                await filler.guard(page, True)  # and never send a form with it
+                await button.click(timeout=6000)
+                await page.wait_for_timeout(3000)
+                return True
+        return False
+
+    # --------------------------------------------------------------- sign-ins
+
+    async def _sign_in(self, jid: str, page: Page) -> bool:
+        """Get past a sign-in page, if this is one. True if it was."""
+        workday = await self._is_workday(page)
+        now = await accounts.look(page, workday)
+        if not now.kind:
+            return False
+        log.info("Sign-in page (%s): %s", now.kind, page.url.split("?")[0])
+        p, own = profile_mod.load(), own_chrome.load()
+        try:
+            if not p["sign_in"]:
+                raise accounts.NeedsYou("Sign in or make an account in the open tab")
+            emails = [p["email"], *([own_chrome.email(own["profile"])] if own else [])]
+            await accounts.SignIn(
+                page, self.store, self.store.get(jid), p, fill=lambda: self._fill_page(jid, page, "New account"),
+                say=lambda text: self.store.set(jid, status="filling", message=text),
+                side=self.side, emails=[e for e in emails if e], own=bool(own), workday=workday).run()
+        except accounts.NeedsYou as e:
+            await self._wait_for_you(jid, page, str(e))
+        except accounts.vault.VaultError as e:
+            await self._wait_for_you(jid, page, f"{e}. Sign in in the open tab")
+        self.store.set(jid, status="filling", message="Signed in")
+        await page.wait_for_timeout(1500)
+        return True
+
+    async def _wait_for_you(self, jid: str, page: Page, message: str, selector: str = "") -> None:
+        """Ask you for one thing, and carry on by itself once it's done."""
+        self.store.set(jid, status="login", message=f"{message}. Filling continues by itself")
+        self._notify(jid, message)
+        await filler.guard(page, False)
+        workday, end, clear = await self._is_workday(page), time.monotonic() + LOGIN_WAIT, 0
+        while clear < 2:
+            if page.is_closed():
+                raise Stop("error", "That tab was closed. Press Fill again")
+            if time.monotonic() > end:
+                raise Stop("needs_you", f"{message}, then press Keep filling")
+            await asyncio.sleep(2)
+            try:
+                there = await self._visible(page, selector) if selector else bool((now := await accounts.look(page, workday)).kind or not now.ready)
+            except PWError:
+                there = True  # between pages
+            clear = 0 if there else clear + 1
+        self.store.set(jid, status="filling", message="Carrying on")
 
     async def _section(self, jid: str, page: Page, fields: list[dict]) -> str:
         """A name for this page of the form: the one it had last time, if it
@@ -562,21 +798,36 @@ class Engine:
         title, pages = await page.title(), len(set(known.values()))
         return f"{title} (page {pages + 1})" if pages else title
 
-    async def _press_next(self, jid: str, page: Page, button, fields: list[dict]) -> list[dict]:
+    @staticmethod
+    async def _click_next(button) -> None:
+        """Some pages glide to a far-off button too slowly for a normal click."""
+        try:
+            await filler.click(button, timeout=12000)
+        except filler.SubmitBlocked:
+            raise
+        except PWError:
+            await filler.press(button)
+
+    async def _press_next(self, jid: str, page: Page, button, fields: list[dict]) -> list[dict] | None:
         """Go to the form's next page. Returns its questions; [] is a page with
-        nothing to fill, such as a summary to check."""
+        nothing to fill, such as a summary to check. None: it didn't move."""
         self.store.set(jid, message="Going to the next page")
         before, url = {f["uid"] for f in fields}, page.url
+        old = {(f["uid"], f["error"]) for f in await filler.extract(page) if f["error"]}
         await filler.guard(page, False)  # Next may be a form submit; _next checked what it says
-        await filler.click(button)
-        for _ in range(40):
+        await self._click_next(button)
+        for tick in range(40):
             await page.wait_for_timeout(500)
-            now = {f["uid"] for f in await filler.extract(page)}
+            found = await filler.extract(page)
+            now = {f["uid"] for f in found}
             # Same questions plus a few more is this page asking for something, not the next one.
             if page.url.split("#")[0] != url.split("#")[0] or not now & before:
                 await filler.guard(page, True)
                 return await self._wait_for_form(page, 6)
-        raise Stop("needs_you", "The form didn't move on after Next. Fix anything it marks in the open tab, then press Keep filling")
+            if tick >= 5 and any(f["error"] and (tick >= 16 or (f["uid"], f["error"]) not in old) for f in found):
+                break
+        await filler.guard(page, True)
+        return None
 
     async def _apply_link(self, page: Page) -> str | None:
         """An <a> to the form. Buttons are left alone: on an unknown site an
@@ -636,33 +887,38 @@ class Engine:
                 await page.wait_for_timeout(2500)
                 break
 
-        done: list[dict] = []
-        for _ in range(15):
-            await self._workday_login(jid, page)
+        fixes, problem, fixing = 0, "", ""
+        for _ in range(MAX_PAGES):
+            await self._sign_in(jid, page)
             section = await self._workday_step(page)
             button = await self._workday_next(page)
             if not button:
                 raise Stop("needs_you", "Couldn't find the next step. Continue in the open tab, then press Keep filling")
             label = (await button.inner_text()).strip()
             if filler.SUBMIT.search(label) or re.fullmatch(r"review", section, re.I):
-                raise Stop("ready", "On the Review page. Check it and submit")
+                raise Stop("ready", self._done(jid, "On the Review page. Check it and submit"))
             self.store.set(jid, message=f"Workday: {section or 'filling'}")
             await self._wait_for_form(page, 5)  # the step's name shows before its questions do
-            done = await self._fill_page(jid, page, section)
-            waiting = self._waiting(done)
+            if section != fixing:
+                fixes, problem, fixing = 0, "", section
+            waiting = self._waiting(await self._fill_page(jid, page, section, problem))
             if waiting:
                 raise Stop("needs_you", f"{section or 'This step'}: {self._left(waiting)}, then press Keep filling")
             button = await self._workday_next(page) or button  # it may have been redrawn
             before = (section, await self._body(page))
             await filler.guard(page, False)  # Next may be a form submit; its label was checked above
-            await filler.click(button)
+            await self._click_next(button)
             for tick in range(80):  # reading a resume can take a while
                 await page.wait_for_timeout(500)
                 if await self._visible(page, WD_LOGIN) or await self._workday_step(page) != section:
                     break
                 if tick >= 3 and await self._visible(page, WD_ERROR):  # not one left from last time
-                    text = (await page.locator(WD_ERROR).first.inner_text()).strip().replace("\n", " ")
-                    raise Stop("needs_you", f"Workday wants a fix on {section or 'this step'}: {text[:160]}. Then press Keep filling")
+                    text = " ".join([(await e.inner_text()).strip() for e in await page.locator(WD_ERROR).all() if await e.is_visible()]).replace("\n", " ")
+                    fixes += 1
+                    if fixes > FIXES:
+                        raise Stop("needs_you", f"Workday wants a fix on {section or 'this step'}: {text[:160]}. Then press Keep filling")
+                    problem = text + " " + await self._complaint(page)
+                    break
             else:
                 if (section, await self._body(page)) == before:
                     raise Stop("needs_you", f"Stuck on {section or 'this step'}. Finish it in the open tab, then press Keep filling")
@@ -695,27 +951,6 @@ class Engine:
             if await el.is_visible():
                 return el
         return None
-
-    async def _workday_login(self, jid: str, page: Page) -> None:
-        """Every company's Workday has its own account. Wait while you sign in
-        or create one in the open tab, then carry on by itself."""
-        if not await self._visible(page, WD_LOGIN):
-            return
-        email = page.locator('input[data-automation-id="email"]')
-        if await email.count() and not await email.first.input_value():
-            await email.first.fill(profile_mod.load()["email"])
-        message = "Sign in to (or create) this company's Workday account in the open tab. Filling continues by itself"
-        self.store.set(jid, status="login", message=message)
-        self._notify(jid, message)
-        end = time.monotonic() + LOGIN_WAIT
-        while await self._visible(page, WD_LOGIN):
-            if page.is_closed():
-                raise Stop("error", "That tab was closed. Press Fill again")
-            if time.monotonic() > end:
-                raise Stop("needs_you", "Still waiting for the Workday sign-in. Sign in, then press Keep filling")
-            await asyncio.sleep(2)
-        self.store.set(jid, status="filling", message="Signed in")
-        await page.wait_for_timeout(3000)
 
     # ------------------------------------------------------------------ edits
 
@@ -753,4 +988,6 @@ class Engine:
             elif job["status"] == "needs_you" and left and "Keep filling" not in job["message"]:
                 changes["message"] = f"{len(left)} required question{'s' if len(left) > 1 else ''} left for you"
             self.store.set(jid, **changes)
+            if ok and job["status"] == "needs_you" and not left and "Keep filling" in job["message"]:
+                self.start(jid, resume=True)  # that was the last thing it needed
             return ok, note

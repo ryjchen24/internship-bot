@@ -12,10 +12,11 @@
   const textOf = n => {
     if (!n) return '';
     const c = n.cloneNode(true);
-    c.querySelectorAll('input,textarea,select,button,ul,[role=listbox],[role=option],script,style,svg,.application-field,[aria-live]')
+    c.querySelectorAll('input,textarea,select,button,ul,[role=listbox],[role=option],script,style,svg,.application-field,[aria-live],.select2-container')
       .forEach(x => x.remove());
     return clean(c.textContent);
   };
+  const textOfRaw = n => { const c = n.cloneNode(true); c.querySelectorAll('select,.select2-container').forEach(x => x.remove()); return c.textContent; };
   const byIds = ids => clean((ids || '').split(/\s+/).map(i => i && document.getElementById(i))
     .filter(Boolean).map(textOf).join(' '));
   const GENERIC = /^(attach|upload|browse|choose)( a)?( files?)?$/i;  // button captions, not questions
@@ -31,6 +32,9 @@
     for (let n = el.parentElement, d = 0; n && d < 8 && n !== document.body; n = n.parentElement, d++) {
       if (foreign(n)) break;
       for (const l of n.querySelectorAll(LABELS)) {
+        // A hidden question's label, or one that names another control, isn't ours.
+        const named = l.htmlFor && document.getElementById(l.htmlFor);
+        if (named && !mine.has(named) || !l.querySelector('.application-label') && !l.contains(el) && !shown(l)) continue;
         if (optionLabels.has(l) || l.contains(el) && !l.querySelector('.application-label')) continue;
         if (!(l.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING) && !l.contains(el)) continue;
         const t = textOf(l.querySelector('.application-label') || l);
@@ -60,8 +64,29 @@
     const t = byIds(el.getAttribute('aria-describedby'));
     if (t) return t.slice(0, 600);
     const box = el.closest('.field-wrapper,[class*="fieldEntry"],.application-question,[data-automation-id^="formField"],fieldset');
-    const d = box && box.querySelector('[class*="description"],[class*="help"],.question-description');
-    return d ? textOf(d).slice(0, 600) : '';
+    // In a fieldset holding a whole section, only a hint beside this question is its own.
+    const others = n => box.tagName === 'FIELDSET' && [...n.querySelectorAll(CONTROLS)].some(x => x !== el && !el.contains(x) && !x.contains(el) && !x.closest('.select2-container') &&
+      !(x.name && x.name === el.name) && !(x.type === 'checkbox' && el.type === 'checkbox') && (shown(x) || x.matches('.select2-hidden-accessible')));
+    for (let n = box && el.parentElement; n; n = n.parentElement) {
+      if (others(n)) return '';
+      const d = n.querySelector('[class*="description"],[class*="help"],.question-description');
+      if (d) return textOf(d).slice(0, 600);
+      if (n === box) break;
+    }
+    return '';
+  };
+  // What the page says just above a question, back to the one before it:
+  // "Can you meet this requirement?" means nothing without it.
+  const above = el => {
+    let text = '';
+    for (let n = el, d = 0; n && d < 9 && n !== document.body; n = n.parentElement, d++) {
+      for (let s = n.previousElementSibling; s; s = s.previousElementSibling) {
+        if (s.matches(CONTROLS) || s.querySelector(CONTROLS)) return clean(text).slice(-700);
+        if (shown(s) && !/^(SCRIPT|STYLE|NAV|HEADER)$/.test(s.tagName)) text = s.innerText + ' ' + text;
+      }
+      if (text.length > 700) break;
+    }
+    return clean(text).slice(-700);
   };
   const starred = el => {
     const box = el.closest('.field-wrapper,[class*="fieldEntry"],.application-question,[data-automation-id^="formField"],fieldset');
@@ -70,14 +95,38 @@
   };
   const isRequired = el => el.required || el.getAttribute('aria-required') === 'true' || starred(el);
 
+  // The message a site shows beside a question it won't accept.
+  const complaint = els => {
+    const bad = els.find(e => e.getAttribute('aria-invalid') === 'true');
+    if (bad) return byIds(bad.getAttribute('aria-errormessage')) || byIds(bad.getAttribute('aria-describedby')) || 'Not accepted';
+    for (let n = els[0].parentElement, d = 0; n && d < 5 && n !== document.body; n = n.parentElement, d++) {
+      if ([...n.querySelectorAll(CONTROLS)].some(x => shown(x) && !els.includes(x) && !els.some(e => e.contains(x) || x.contains(e)) && !x.matches('.select2-hidden-accessible'))) return '';
+      const e = [...n.querySelectorAll('[class*="error" i]')].find(x => shown(x) && clean(x.innerText) && clean(x.innerText).length < 160 && !x.querySelector(CONTROLS));
+      if (e) return clean(e.innerText);
+    }
+    return '';
+  };
+
   const out = [], count = {};
+  let ranking = '';  // what the page said above "First choice", for the second and third
   const push = (els, f) => {
-    f.label = (f.label || '').slice(0, 500);
+    f.label = (f.label || '').replace(/\s*select an option$/i, '').slice(0, 500);
+    f.context = above(els[0]);
+    if (f.context.endsWith(f.label)) f.context = f.context.slice(0, -f.label.length).trim();
+    if (/^(first|1st)\b.*\b(choice|preference|location)/i.test(f.label)) ranking = f.context;
+    else if (/^(second|third|fourth|fifth|2nd|3rd|[45]th)\b.*\b(choice|preference|location)/i.test(f.label)) f.context = f.context || ranking;
+    else ranking = '';
+    // A bare "Month" takes its question from the text above it, or the box before.
+    if (/^(month|day|year|mm|dd|yyyy)$/i.test(f.label)) {
+      const last = out[out.length - 1], lead = clean(f.context.slice(-420).replace(/^[^.?!]*[.?!]\s+(?=[A-Z])/, m => f.context.length > 420 ? '' : m)) || (last && last.lead) || '';
+      if (lead) { f.lead = lead; f.label = lead + ' \u2014 ' + f.label; }
+    }
     const base = [f.kind, f.name || '', f.label].join('|');
     count[base] = (count[base] || 0) + 1;
     let h = 5381;
     for (const ch of base + '#' + count[base]) h = ((h * 33) ^ ch.codePointAt(0)) >>> 0;
     f.uid = 'f' + h.toString(36);
+    f.error = complaint(els).slice(0, 200);
     els.forEach((e, i) => { e.setAttribute('data-af', f.uid); e.setAttribute('data-af-i', i); });
     out.push(f);
   };
@@ -89,6 +138,7 @@
   for (const el of all) {
     if (done.has(el)) continue;
     const type = (el.type || '').toLowerCase();
+    if (el.closest('#outerContainer,#toolbarContainer,#toolbarViewer')) continue;  // a PDF viewer's page and zoom boxes
 
     // Ashby-style Yes/No button pair backed by a hidden checkbox.
     if (/yesno/i.test(el.className) && el.tagName !== 'INPUT') {
@@ -101,10 +151,26 @@
         value: on >= 0 ? clean(btns[on].textContent) : '' });
       continue;
     }
+    // Select2: the real <select> is tucked away and a styled box stands in for it.
+    if (el.tagName === 'SELECT' && el.classList.contains('select2-hidden-accessible')) {
+      const box = [el.nextElementSibling, ...el.parentElement.querySelectorAll('.select2-container')].find(x => x && x.matches('.select2-container'));
+      const face = box && box.querySelector('.select2-selection');
+      if (el.disabled || !face || !shown(face)) continue;
+      const picked = [...el.selectedOptions].filter(o => o.value !== '' && !/^(select|choose|--|please)/i.test(clean(o.text))).map(o => clean(o.text));
+      // Its label can repeat the choice made ("Country *United States"), which isn't the question.
+      let label = labelOf(el).replace(/\s*select an option$/i, '');
+      for (const t of picked) if (label.endsWith(t) && label.length > t.length) label = label.slice(0, -t.length);
+      push([face], { kind: 'combobox', select2: true, name: el.name || el.id, label: clean(label), help: helpOf(el), multi: el.multiple,
+        required: isRequired(el) || face.getAttribute('aria-required') === 'true' || [...(el.labels || [])].some(l => /[*\u2731]/.test(textOfRaw(l))),
+        options: [], value: picked.join('; ') });
+      continue;
+    }
+    if (el.closest('.select2-container')) continue;  // its search box
     if (el.tagName === 'INPUT' && ['hidden', 'submit', 'button', 'image', 'reset', 'password'].includes(type)) continue;
     if (el.disabled || el.closest('[aria-hidden="true"]') && type !== 'file') continue;
     if (el.closest('.g-recaptcha,.h-captcha,.iti__dropdown-content,.iti__country-container,header,nav,footer,[role="search"]')) continue;
     if (/captcha/i.test(el.name + el.id) || type === 'search') continue;
+    if (/beecatcher|honeypot/i.test((el.getAttribute('data-automation-id') || '') + el.name + el.id + el.className)) continue;  // bait for bots
 
     if (type === 'radio' || type === 'checkbox') {
       let group;
@@ -155,7 +221,7 @@
       continue;
     }
     if (el.tagName === 'SELECT') {
-      const opts = [...el.options].filter(o => o.value !== '' && !/^(select|choose|--|please)/i.test(clean(o.text))).map(o => clean(o.text));
+      const opts = [...el.options].map(o => [o.value, clean(o.text) || clean(o.label)]).filter(([v, t]) => v !== '' && t && !/^(select|choose|--|please)/i.test(t)).map(([, t]) => t);
       const cur = el.selectedOptions[0] ? clean(el.selectedOptions[0].text) : '';
       push([el], { kind: 'select', name: el.name || el.id, label: labelOf(el), help: helpOf(el), required: isRequired(el),
         options: opts, value: opts.includes(cur) ? cur : '' });

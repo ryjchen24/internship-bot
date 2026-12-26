@@ -35,6 +35,10 @@ GUARD_ON = """() => {
 GUARD_OFF = "() => { window.__afGuard = false; }"
 
 
+def mime(name: str) -> str:
+    return mimetypes.guess_type(name)[0] or "application/octet-stream"
+
+
 class SubmitBlocked(RuntimeError):
     pass
 
@@ -46,6 +50,14 @@ async def click(loc: Locator, **kw) -> None:
             and SUBMIT.search(text):
         raise SubmitBlocked(f"refused to click {text.strip()[:60]!r}")
     await loc.click(**{"timeout": 4000, **kw})
+
+
+async def press(loc: Locator) -> None:
+    """The same, without moving the mouse there."""
+    text = await loc.evaluate("e => [e.innerText || e.value || '', e.getAttribute('aria-label') || ''].join(' ').slice(0, 300)")
+    if SUBMIT.search(text):
+        raise SubmitBlocked(f"refused to press {text.strip()[:60]!r}")
+    await loc.evaluate("e => e.click()")
 
 
 def frames(page: Page) -> list[Frame]:
@@ -106,12 +118,112 @@ async def _close(page: Page, loc: Locator) -> None:
         await page.keyboard.press("Escape")
 
 
+BUSY = re.compile(r"^(searching|loading)\b", re.I)  # stand-ins shown while choices are fetched
+MORE = re.compile(r"^loading more", re.I)  # at the end of a list that goes on
+NOT_A_CHOICE = re.compile(r"(no (options|results|matches)|loading|searching|start typing|please enter|select (one|an option)$|the results could not)", re.I)
+
+
+# Select2 boxes, as on IBM's site. The list is drawn elsewhere on the page and
+# often fetched, a few choices at a time, so it's read in one go and never while
+# it's still changing.
+S2_LIST = """e => {
+  const face = e.closest('.select2-container').querySelector('[aria-owns]') || e, list = document.getElementById(face.getAttribute('aria-owns') || '');
+  if (!list) return null;
+  return [...list.querySelectorAll('.select2-results__option,[role=option],[role=alert]')].filter(o => !o.querySelector('[role=option]')).map(o => o.innerText.replace(/\\s+/g, ' ').trim()); }"""
+S2_OPEN = "e => !!e.closest('.select2-container--open')"
+S2_CHOSEN = """e => { const box = e.closest('.select2-container'), s = box.previousElementSibling?.tagName === 'SELECT' ? box.previousElementSibling : box.parentElement.querySelector('select');
+  return s ? [...s.selectedOptions].map(o => o.text.replace(/\\s+/g, ' ').trim()) : []; }"""
+
+
+async def _s2_close(page: Page, loc: Locator) -> None:
+    if await loc.evaluate(S2_OPEN):
+        await page.keyboard.press("Escape")
+        await page.wait_for_timeout(120)
+        if await loc.evaluate(S2_OPEN):
+            await loc.evaluate("e => e.dispatchEvent(new MouseEvent('mousedown', {bubbles: true}))")
+            await page.wait_for_timeout(120)
+
+
+async def _s2_choices(page: Page, loc: Locator, before: list[str] | None = None) -> list[str]:
+    """The list once it has settled. After a search, `before` is what it showed
+    until then, which stays up until the new choices arrive."""
+    last = None
+    for tick in range(40):
+        await page.wait_for_timeout(150)
+        now = await loc.evaluate(S2_LIST)
+        busy = not now or any(BUSY.search(t) and not MORE.search(t) for t in now)
+        if not busy and now == last and (now != before or tick >= 20):
+            return now
+        last = now
+    return last or []
+
+
+async def _s2_open(page: Page, loc: Locator) -> list[str]:
+    await _s2_close(page, loc)
+    await click(loc, timeout=10000)
+    return await _s2_choices(page, loc)
+
+
+async def _s2_search_box(loc: Locator) -> Locator | None:
+    frame = await (await loc.element_handle()).owner_frame()
+    for box in reversed(await frame.locator(".select2-container--open .select2-search__field").all()):
+        if await box.is_visible():
+            return box
+    return None  # short lists have none
+
+
+async def _pick_select2(page: Page, loc: Locator, field: dict, values: list[str]) -> tuple[bool, str]:
+    for value in values if field.get("multi") else values[:1]:
+        any_source = field.get("category") == "source" and field.get("basis") == "profile"
+        queries = [None, value, value.split(",")[0]] + (["Website", "LinkedIn", "Other"] if any_source else [])
+        chosen = None
+        for query in dict.fromkeys(queries):
+            texts = await _s2_open(page, loc)
+            if query is not None:
+                box = await _s2_search_box(loc)
+                if not box:
+                    break
+                await box.fill("", timeout=3000)
+                await box.press_sequentially(query[:80], delay=15)
+                texts = await _s2_choices(page, loc, texts)
+            whole = not any(MORE.search(t) for t in texts)
+            real = [t for t in texts if t and not NOT_A_CHOICE.match(t)]
+            field["seen"] = real or field.get("seen", [])
+            # From a list's first few, only an exact match will do.
+            chosen = value if value in real else (_special(field, value, real) or (None if any_source else match_option(value, real))) if whole or query else None
+            if chosen:
+                frame = await (await loc.element_handle()).owner_frame()
+                owned = await loc.evaluate("e => (e.closest('.select2-container').querySelector('[aria-owns]') || e).getAttribute('aria-owns')")
+                option = frame.locator(f'[id="{owned}"]').locator("[role=option], .select2-results__option").filter(
+                    has_text=re.compile(rf"^\s*{re.sub(r'(\\ )+', r'\\s+', re.escape(chosen))}\s*$"))
+                await option.first.click(timeout=5000)
+                for _ in range(10):
+                    await page.wait_for_timeout(150)
+                    if chosen in await loc.evaluate(S2_CHOSEN):
+                        break
+                else:
+                    await _s2_close(page, loc)
+                    return False, f"The site didn't keep {chosen[:60]!r}"
+                await _s2_close(page, loc)
+                break
+        if not chosen:
+            await _s2_close(page, loc)
+            return False, f"Couldn't find {value[:60]!r} in the list"
+    return True, ""
+
+
 async def read_options(page: Page, field: dict) -> list[str]:
-    """Open a dropdown, read its choices, close it. [] for search-as-you-type."""
+    """Open a dropdown, read its choices, close it. [] for search-as-you-type.
+    Sets field["partial"] when the list only shows its first few."""
     loc = await find(page, field["uid"])
     if not loc:
         return []
     try:
+        if field.get("select2"):
+            texts = await _s2_open(page, loc)
+            await _s2_close(page, loc)
+            field["partial"] = any(MORE.search(t) for t in texts)
+            return [t for t in texts if t and not NOT_A_CHOICE.match(t)]
         await click(loc)
         opts = []
         for _ in range(4):
@@ -121,7 +233,7 @@ async def read_options(page: Page, field: dict) -> list[str]:
                 break
         texts = await _texts(opts[:300])
         await _close(page, loc)
-        return [t for t in texts if t and not re.match(r"(no (options|results)|loading|start typing|select one$)", t, re.I)]
+        return [t for t in texts if t and not NOT_A_CHOICE.match(t)]
     except (PWError, SubmitBlocked):
         return []
 
@@ -175,7 +287,7 @@ async def _fill(page: Page, loc: Locator, field: dict, values: list[str]) -> tup
         # Hand over the contents, not the path: Chrome won't let an extension
         # open files on your Mac unless you switch that on for it.
         paths = [Path(v) for v in values]
-        await loc.set_input_files([{"name": p.name, "mimeType": mimetypes.guess_type(p.name)[0] or "application/octet-stream",
+        await loc.set_input_files([{"name": p.name, "mimeType": mime(p.name),
                                     "buffer": p.read_bytes()} for p in paths], timeout=15000)
         await page.wait_for_timeout(500)
         return True, ""
@@ -219,6 +331,8 @@ async def _fill(page: Page, loc: Locator, field: dict, values: list[str]) -> tup
 async def _pick(page: Page, loc: Locator, field: dict, values: list[str]) -> tuple[bool, str]:
     if not values:
         return False, "No answer"
+    if field.get("select2"):
+        return await _pick_select2(page, loc, field, values)
     for value in values if field.get("multi") else values[:1]:
         # Fixed list: open and choose. Search box: type, wait, choose.
         attempts = [None] if kind_is_list(field) else [value, value.split(",")[0]]
@@ -238,8 +352,9 @@ async def _pick(page: Page, loc: Locator, field: dict, values: list[str]) -> tup
                 await page.wait_for_timeout(200)
                 opts = await _visible_options(loc)
                 texts = await _texts(opts)
+                field["seen"] = texts[:300] or field.get("seen", [])  # what's really on offer, for a second try
                 chosen = value if value in texts else _special(field, value, texts) or (
-                    None if any_source else match_option(value, texts, strict=query is None))  # "Career" isn't "Career Fair"
+                    None if any_source else match_option(value, texts, strict=query != value))  # "Career" isn't "Career Fair"
                 if chosen:
                     break
                 if query is None and opts:
@@ -300,4 +415,4 @@ async def _drill_down(page: Page, loc: Locator, field: dict, value: str, before:
 
 
 def kind_is_list(field: dict) -> bool:
-    return field["kind"] == "listbox" or 0 < len(field.get("options") or []) < LONG_LIST
+    return field["kind"] == "listbox" or 0 < len(field.get("options") or []) < LONG_LIST and not field.get("partial")

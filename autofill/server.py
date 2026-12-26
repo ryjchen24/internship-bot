@@ -7,6 +7,7 @@ and every change must carry a custom header other websites can't send."""
 import asyncio
 import logging
 import re
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -17,7 +18,7 @@ from yarl import URL
 
 import sources
 
-from . import alerts, answers, config, llm, own_chrome, pay, postings, profile as profile_mod, reader
+from . import alerts, answers, config, llm, own_chrome, pay, postings, profile as profile_mod, reader, vault
 from .engine import Engine, Stop
 from .store import Store, job_id
 
@@ -245,13 +246,38 @@ async def edit_field(request):
 
 
 async def get_profile(request):
-    resume, own = profile_mod.resume_path(), own_chrome.load()
+    resume, own, p = profile_mod.resume_path(), own_chrome.load(), profile_mod.load()
     found = own["profile"] if own else own_chrome.find_profile()
     return web.json_response({
-        "values": profile_mod.load(), "resume": resume.name if resume else None,
+        "values": p, "worked_out": profile_mod.infer(p), "resume": resume.name if resume else None,
         "fields": [dict(zip(("key", "label", "group", "choices"), f)) for f in profile_mod.FIELDS],
         "chrome": {"on": bool(own), "account": own_chrome.describe(found) if found else ""},
+        "accounts": request.app[STORE].accounts(), "shared_password": bool(await asyncio.to_thread(vault.load, vault.SHARED)),
         "answers": list(request.app[STORE].answers().values())})
+
+
+async def shared_password(request):
+    """The password you use on job sites. It goes to the Keychain and is never
+    sent back to the page."""
+    word = str((await request.json()).get("password", ""))
+    try:
+        await asyncio.to_thread(vault.save, vault.SHARED, word) if word else await asyncio.to_thread(vault.delete, vault.SHARED)
+    except vault.VaultError as e:
+        return web.json_response({"error": str(e)}, status=400)
+    return web.json_response({"ok": True})
+
+
+async def copy_password(request):
+    """Put a site's password on this Mac's clipboard, without it passing through
+    the page."""
+    site = str((await request.json()).get("site", ""))
+    if site not in [a["site"] for a in request.app[STORE].accounts()]:
+        raise web.HTTPNotFound(text="No such account")
+    word = await asyncio.to_thread(vault.load, site)
+    if not word:
+        return web.json_response({"error": "No password is saved for this one"}, status=404)
+    await asyncio.to_thread(subprocess.run, ["/usr/bin/pbcopy"], input=word, text=True, timeout=10)
+    return web.json_response({"ok": True})
 
 
 async def save_profile(request):
@@ -431,6 +457,8 @@ def make_app() -> web.Application:
         web.post("/api/browser", open_browser),
         web.post("/api/chrome", use_chrome),
         web.post("/api/forget", forget),
+        web.post("/api/password", shared_password),
+        web.post("/api/account/copy", copy_password),
         web.get("/api/alerts", get_alerts),
         web.get("/api/preview", preview),
         web.post("/api/add", add),

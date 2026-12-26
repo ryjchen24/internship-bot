@@ -15,6 +15,7 @@ EXTRA_HOSTS = [h.strip().lower() for h in os.environ.get("AUTOFILL_HOSTS", "").s
 CHROME = os.environ.get(
     "AUTOFILL_CHROME", "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")
 HEADLESS = os.environ.get("AUTOFILL_HEADLESS") == "1"  # tests only
+FAKE_KEYCHAIN = os.environ.get("AUTOFILL_FAKE_KEYCHAIN") == "1"  # tests only
 
 PROFILE_FILE = HOME / "profile.json"
 DB_FILE = HOME / "jobs.db"
